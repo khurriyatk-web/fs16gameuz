@@ -1,0 +1,6 @@
+{
+  "name": "FS 16: 3D Ferma Simulyatori",
+  "description": "Quyoshli Yevropa vodiysida shudgorlash, ekish, o'rish, AI ishchi boshqaruvi va dinamik bozor sikliga ega 3D ferma simulyatori.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
