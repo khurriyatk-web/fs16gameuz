@@ -22,6 +22,7 @@ import {
   WORLD_HALF_SIZE,
 } from '../game/constants';
 import {
+  CITY_DISTRICTS,
   LIVESTOCK_ZONES,
   POND_POS,
   ROAD_SEGMENTS,
@@ -64,11 +65,11 @@ export const ManagementModals: React.FC<ManagementModalsProps> = ({
   onResetGame,
 }) => {
   const [shopTab, setShopTab] = React.useState<
-    'all' | 'tractor' | 'harvester' | 'implement' | 'livestock'
+    'all' | 'tractor' | 'harvester' | 'supercar' | 'implement' | 'livestock'
   >('all');
   const [confirmReset, setConfirmReset] = React.useState(false);
   const [mapScope, setMapScope] = React.useState<'valley' | 'center'>('valley');
-  const mapHalf = mapScope === 'valley' ? WORLD_HALF_SIZE : 125;
+  const mapHalf = mapScope === 'valley' ? WORLD_HALF_SIZE : 195;
 
   if (!modal) return null;
 
@@ -121,6 +122,7 @@ export const ManagementModals: React.FC<ManagementModalsProps> = ({
                       ['all', 'Barchasi'],
                       ['tractor', 'Traktorlar'],
                       ['harvester', 'Kombaynlar'],
+                      ['supercar', 'Supercar'],
                       ['implement', 'Agregatlar'],
                       ['livestock', 'Chorva (Ot/Sigir)'],
                     ] as const
@@ -481,7 +483,7 @@ export const ManagementModals: React.FC<ManagementModalsProps> = ({
                     </button>
                   </div>
                   <span className="text-[11px] font-mono-num text-slate-400">
-                    {mapScope === 'valley' ? '2,700 × 2,700 m' : '250 × 250 m'}
+                    {mapScope === 'valley' ? '2,700 × 2,700 m' : '390 × 390 m'}
                   </span>
                 </div>
 
@@ -537,15 +539,40 @@ export const ManagementModals: React.FC<ManagementModalsProps> = ({
                   {TOWN_BUILDINGS.map((b) => (
                     <div
                       key={b.id}
-                      className="absolute bg-amber-300/75 border border-amber-900/50 rounded-xs"
+                      className={`absolute rounded-xs border ${
+                        b.style === 'mosque'
+                          ? 'bg-cyan-400/90 border-cyan-100'
+                          : b.style === 'bazaar'
+                            ? 'bg-teal-400/85 border-teal-100'
+                            : 'bg-amber-300/75 border-amber-900/50'
+                      }`}
                       style={{
                         left: `${((b.x - b.width / 2 + mapHalf) / (mapHalf * 2)) * 100}%`,
                         top: `${((b.z - b.depth / 2 + mapHalf) / (mapHalf * 2)) * 100}%`,
-                        width: `${Math.max(0.4, (b.width / (mapHalf * 2)) * 100)}%`,
-                        height: `${Math.max(0.4, (b.depth / (mapHalf * 2)) * 100)}%`,
+                        width: `${Math.max(0.5, (b.width / (mapHalf * 2)) * 100)}%`,
+                        height: `${Math.max(0.5, (b.depth / (mapHalf * 2)) * 100)}%`,
                       }}
+                      title={b.labelUz}
                     />
                   ))}
+                  {mapScope === 'center' &&
+                    Object.entries(CITY_DISTRICTS).map(([key, dist]) => {
+                      const left = ((dist.x + mapHalf) / (mapHalf * 2)) * 100;
+                      const top = ((dist.z + mapHalf) / (mapHalf * 2)) * 100;
+                      return (
+                        <button
+                          key={key}
+                          onClick={() => {
+                            onFocusPoint(dist.x, dist.z);
+                            onClose();
+                          }}
+                          style={{ left: `${left}%`, top: `${top}%` }}
+                          className="absolute -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[#0d1115]/90 border border-cyan-400/60 text-[8px] font-semibold text-cyan-200 whitespace-nowrap hover:border-white cursor-pointer"
+                        >
+                          {dist.nameUz.split(' ')[0]}
+                        </button>
+                      );
+                    })}
                   {/* Livestock Paddocks (Otxona & Molxona) */}
                   <button
                     onClick={() => {
@@ -661,25 +688,63 @@ export const ManagementModals: React.FC<ManagementModalsProps> = ({
 
               {/* Field Status, City & Livestock Jump, & Vehicle Jump List */}
               <div className="lg:col-span-5 space-y-4">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => {
-                      onFocusPoint(CITY_CENTER_POS.x, CITY_CENTER_POS.z);
-                      onClose();
-                    }}
-                    className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-amber-400/35 text-xs font-semibold text-amber-200 cursor-pointer"
-                  >
-                    Shahar Markazi
-                  </button>
-                  <button
-                    onClick={() => {
-                      onFocusPoint(-43, 84);
-                      onClose();
-                    }}
-                    className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-sky-400/35 text-xs font-semibold text-sky-200 cursor-pointer"
-                  >
-                    Ot va Sigir Fermasi
-                  </button>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => {
+                        onFocusPoint(CITY_CENTER_POS.x, CITY_CENTER_POS.z);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-amber-400/35 text-xs font-semibold text-amber-200 cursor-pointer"
+                    >
+                      Markaz (Hokimiyat)
+                    </button>
+                    <button
+                      onClick={() => {
+                        onFocusPoint(CITY_DISTRICTS.bozor.x, CITY_DISTRICTS.bozor.z);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-teal-400/35 text-xs font-semibold text-teal-200 cursor-pointer"
+                    >
+                      Bozor Tumani
+                    </button>
+                    <button
+                      onClick={() => {
+                        onFocusPoint(CITY_DISTRICTS.masjid.x, CITY_DISTRICTS.masjid.z);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-cyan-400/35 text-xs font-semibold text-cyan-200 cursor-pointer"
+                    >
+                      Jome Masjidi
+                    </button>
+                    <button
+                      onClick={() => {
+                        onFocusPoint(CITY_DISTRICTS.turarJoy.x, CITY_DISTRICTS.turarJoy.z);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-orange-400/35 text-xs font-semibold text-orange-200 cursor-pointer"
+                    >
+                      Turar-joy &amp; Hovlilar
+                    </button>
+                    <button
+                      onClick={() => {
+                        onFocusPoint(CITY_DISTRICTS.bog.x, CITY_DISTRICTS.bog.z);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-emerald-400/35 text-xs font-semibold text-emerald-200 cursor-pointer"
+                    >
+                      Istirohat Bog&apos;i
+                    </button>
+                    <button
+                      onClick={() => {
+                        onFocusPoint(-43, 84);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#1b222a] hover:bg-[#26303c] border border-sky-400/35 text-xs font-semibold text-sky-200 cursor-pointer"
+                    >
+                      Ot va Sigir Fermasi
+                    </button>
+                  </div>
                 </div>
 
                 <div>

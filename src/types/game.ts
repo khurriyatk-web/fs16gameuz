@@ -14,7 +14,7 @@ export type FieldId =
   | 'field_9'
   | 'field_10';
 
-export type VehicleKind = 'tractor' | 'harvester';
+export type VehicleKind = 'tractor' | 'harvester' | 'supercar';
 
 export type ImplementKind = 'cultivator' | 'seeder' | 'tipper' | 'weight';
 
@@ -73,7 +73,7 @@ export interface FieldRuntime {
 
 export interface ShopCatalogItem {
   id: string;
-  category: 'tractor' | 'harvester' | 'implement' | 'livestock';
+  category: 'tractor' | 'harvester' | 'supercar' | 'implement' | 'livestock';
   nameUz: string;
   subtitleUz: string;
   price: number;
@@ -93,6 +93,16 @@ export interface ShopCatalogItem {
 }
 
 export type SurfaceType = 'asphalt' | 'dirt' | 'field' | 'grass';
+
+export type DisasterType = 'clear' | 'storm' | 'sandstorm' | 'drought' | 'wind' | 'hail';
+
+export interface DisasterState {
+  type: DisasterType;
+  nameUz: string;
+  intensity: number; // 0..1
+  remainingSec: number;
+  autoEnabled: boolean;
+}
 
 export interface VehicleEntity {
   uid: string;
@@ -257,6 +267,8 @@ export interface HudSnapshot {
   marketPrices: MarketPriceEntry[];
   ownedCatalogCounts: Record<string, number>;
   muted: boolean;
+  disaster: DisasterState;
+  roadDefect: 'none' | 'patch' | 'pothole';
 }
 
 export interface GameSaveData {

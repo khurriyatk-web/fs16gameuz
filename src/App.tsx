@@ -62,6 +62,14 @@ const INITIAL_HUD: HudSnapshot = {
   marketPrices: [],
   ownedCatalogCounts: {},
   muted: false,
+  disaster: {
+    type: 'clear',
+    nameUz: 'Ochiq havo',
+    intensity: 0,
+    remainingSec: 0,
+    autoEnabled: true,
+  },
+  roadDefect: 'none',
 };
 
 export default function App() {
@@ -158,6 +166,8 @@ export default function App() {
         onCollectHorseIncome={() => engineRef.current?.collectHorseIncome()}
         onOpenModal={(m) => setActiveModal(m)}
         onVirtualInput={(input) => engineRef.current?.setVirtualInput(input)}
+        onSetDisaster={(type) => engineRef.current?.setDisaster(type)}
+        onToggleAutoDisasters={() => engineRef.current?.toggleAutoDisasters()}
       />
 
       <ManagementModals

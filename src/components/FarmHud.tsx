@@ -8,20 +8,40 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  CloudLightning,
+  CloudSnow,
   Fuel,
   Link2,
   Map as MapIcon,
   ShoppingCart,
+  Sun,
   Tractor,
   TrendingUp,
   Volume2,
   VolumeX,
+  Wind,
   Wrench,
 } from 'lucide-react';
 import { CROPS, CROP_ORDER } from '../game/constants';
 import { VirtualInputState } from '../game/engine';
-import { CropType, HudSnapshot, SurfaceType, ToastMessage } from '../types/game';
+import { CropType, DisasterType, HudSnapshot, SurfaceType, ToastMessage } from '../types/game';
 import { ActiveModalType } from './ManagementModals';
+
+const WEATHER_OPTIONS: Array<{ type: DisasterType; label: string; short: string }> = [
+  { type: 'clear', label: 'Ochiq havo', short: 'Ochiq' },
+  { type: 'storm', label: 'Jala va Momaqaldiroq', short: 'Jala' },
+  { type: 'sandstorm', label: "Qum Bo'roni", short: 'Qum' },
+  { type: 'drought', label: "Qurg'oqchilik", short: 'Issiq' },
+  { type: 'wind', label: 'Kuchli Shamol', short: 'Shamol' },
+  { type: 'hail', label: "Do'l", short: "Do'l" },
+];
+
+function WeatherIcon({ type, className }: { type: DisasterType; className?: string }) {
+  if (type === 'storm') return <CloudLightning className={className} />;
+  if (type === 'hail') return <CloudSnow className={className} />;
+  if (type === 'wind' || type === 'sandstorm') return <Wind className={className} />;
+  return <Sun className={className} />;
+}
 
 const SURFACE_LABELS: Record<SurfaceType, string> = {
   asphalt: "Asfalt yo'l",
@@ -55,6 +75,8 @@ interface FarmHudProps {
   onCollectHorseIncome: () => void;
   onOpenModal: (modal: ActiveModalType) => void;
   onVirtualInput: (input: VirtualInputState) => void;
+  onSetDisaster: (type: DisasterType) => void;
+  onToggleAutoDisasters: () => void;
 }
 
 function formatClock(hoursFloat: number): string {
@@ -88,8 +110,11 @@ export const FarmHud: React.FC<FarmHudProps> = ({
   onCollectHorseIncome,
   onOpenModal,
   onVirtualInput,
+  onSetDisaster,
+  onToggleAutoDisasters,
 }) => {
   const activeInputRef = React.useRef<VirtualInputState>({ throttle: 0, steer: 0 });
+  const [weatherOpen, setWeatherOpen] = React.useState(false);
 
   const updateDrivePad = (patch: Partial<VirtualInputState>) => {
     activeInputRef.current = { ...activeInputRef.current, ...patch };
@@ -136,6 +161,76 @@ export const FarmHud: React.FC<FarmHudProps> = ({
               </button>
             ))}
           </div>
+          <span className="text-slate-500" aria-hidden="true">·</span>
+          <div className="relative">
+            <button
+              onClick={() => setWeatherOpen((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                hud.disaster.type === 'clear'
+                  ? 'bg-[#0a0d10] border-white/12 text-sky-200 hover:text-white'
+                  : 'bg-amber-600/25 border-amber-400/50 text-amber-200 hover:bg-amber-600/35'
+              }`}
+              title="Ob-havo va tabiiy ofatlar"
+            >
+              <WeatherIcon
+                type={hud.disaster.type}
+                className={`w-3.5 h-3.5 ${
+                  hud.disaster.type === 'storm'
+                    ? 'text-sky-300'
+                    : hud.disaster.type === 'sandstorm'
+                      ? 'text-amber-300'
+                      : hud.disaster.type === 'hail'
+                        ? 'text-slate-200'
+                        : hud.disaster.type === 'wind'
+                          ? 'text-teal-300'
+                          : 'text-amber-300'
+                }`}
+              />
+              <span>
+                {WEATHER_OPTIONS.find((w) => w.type === hud.disaster.type)?.short ?? 'Ob-havo'}
+                {hud.disaster.type !== 'clear' && hud.disaster.remainingSec > 0
+                  ? ` ${hud.disaster.remainingSec}s`
+                  : ''}
+              </span>
+            </button>
+
+            {weatherOpen && (
+              <div className="absolute left-0 top-full mt-2 w-56 rounded-lg bg-[#12171c]/98 border border-white/15 shadow-2xl p-2 z-30">
+                <div className="flex items-center justify-between px-2 pb-1.5 mb-1.5 border-b border-white/10">
+                  <span className="text-[11px] font-semibold text-slate-200">Ob-havo / Ofatlar</span>
+                  <button
+                    onClick={onToggleAutoDisasters}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer border transition-colors ${
+                      hud.disaster.autoEnabled
+                        ? 'bg-emerald-600/30 border-emerald-400/40 text-emerald-200'
+                        : 'bg-[#1c232b] border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Avtomatik: {hud.disaster.autoEnabled ? 'Yoq' : "O'ch"}
+                  </button>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {WEATHER_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.type}
+                      onClick={() => {
+                        onSetDisaster(opt.type);
+                        setWeatherOpen(false);
+                      }}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded text-xs text-left transition-colors cursor-pointer ${
+                        hud.disaster.type === opt.type
+                          ? 'bg-emerald-600 text-white font-semibold'
+                          : 'text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <WeatherIcon type={opt.type} className="w-3.5 h-3.5 shrink-0" />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Top-Right: Active Vehicle, Road Telemetry & Bunker Status */}
@@ -171,6 +266,18 @@ export const FarmHud: React.FC<FarmHudProps> = ({
 
             <div className="mt-1 flex items-center justify-end gap-2 text-[11px] text-slate-300 whitespace-nowrap">
               <span>{SURFACE_LABELS[hud.surface]}</span>
+              {hud.roadDefect !== 'none' && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span
+                    className={`font-semibold ${
+                      hud.roadDefect === 'pothole' ? 'text-rose-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {hud.roadDefect === 'pothole' ? 'Chuqur!' : 'Yama'}
+                  </span>
+                </>
+              )}
               {(hud.surface === 'asphalt' || hud.surface === 'dirt') && (
                 <>
                   <span className="text-slate-600">·</span>

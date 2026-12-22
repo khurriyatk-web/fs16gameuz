@@ -23,6 +23,21 @@ export interface BoxCollider {
 
 export const FUEL_STATION_POS = { x: 8, z: 39, radius: 6.0 };
 
+export type CityBuildingStyle =
+  | 'cafe'
+  | 'school'
+  | 'hall'
+  | 'hospital'
+  | 'bank'
+  | 'bakery'
+  | 'bazaar'
+  | 'supermarket'
+  | 'pharmacy'
+  | 'restaurant'
+  | 'mosque'
+  | 'villa'
+  | 'apartment';
+
 export interface TownBuildingDef {
   id: string;
   x: number;
@@ -33,25 +48,48 @@ export interface TownBuildingDef {
   wallHex: number;
   roofHex: number;
   isShop: boolean;
-  facing?: 'north' | 'west' | 'east';
+  facing?: 'north' | 'south' | 'west' | 'east';
   floors?: number;
+  style?: CityBuildingStyle;
+  hasCourtyard?: boolean;
+  courtyardW?: number;
+  courtyardD?: number;
+  labelUz?: string;
 }
 
+export const CITY_DISTRICTS = {
+  markaz: { nameUz: 'Markaz (Hokimiyat)', x: 40, z: 66 },
+  bozor: { nameUz: 'Bozor Tumani', x: 129, z: 42 },
+  turarJoy: { nameUz: 'Turar-joy & Masjid', x: 129, z: 124 },
+  bog: { nameUz: "Istirohat Bog'i", x: 36, z: 86 },
+  masjid: { nameUz: 'Jome Masjidi', x: 129, z: 102 },
+} as const;
+
 export const TOWN_BUILDINGS: TownBuildingDef[] = [
-  // Main Shahar Boulevard (south side of road_town_south, facing north)
-  { id: 'town_cafe', x: 14, z: 66, width: 10, depth: 7.5, height: 4.4, wallHex: 0xfef3c7, roofHex: 0x0f766e, isShop: true, facing: 'north' },
-  { id: 'town_house_1', x: 29, z: 66, width: 8.6, depth: 7.0, height: 4.0, wallHex: 0xf1f5f9, roofHex: 0xb45309, isShop: false, facing: 'north' },
-  { id: 'town_house_2', x: 44, z: 66, width: 9.0, depth: 7.2, height: 4.2, wallHex: 0xe0f2fe, roofHex: 0x334155, isShop: false, facing: 'north' },
-  { id: 'town_hall', x: 58.5, z: 66, width: 10.2, depth: 7.8, height: 5.4, wallHex: 0xe2e8f0, roofHex: 0x991b1b, isShop: true, facing: 'north', floors: 2 },
-  { id: 'city_tower', x: 71.5, z: 66, width: 8.6, depth: 7.4, height: 8.2, wallHex: 0xdbeafe, roofHex: 0x1e3a8a, isShop: true, facing: 'north', floors: 3 },
-  // West Downtown Plaza (east of hwy_ns_main, facing west onto highway)
-  { id: 'city_bank', x: 11, z: 79, width: 8.0, depth: 10.0, height: 7.8, wallHex: 0xf8fafc, roofHex: 0x0f172a, isShop: true, facing: 'west', floors: 3 },
-  { id: 'city_bakery', x: 11, z: 92, width: 8.0, depth: 10.0, height: 4.6, wallHex: 0xfde68a, roofHex: 0xb91c1c, isShop: true, facing: 'west' },
-  // East City Quarter (east of road_ns_east, facing west onto east avenue)
-  { id: 'city_villa_1', x: 99, z: 25, width: 8.4, depth: 10.0, height: 4.8, wallHex: 0xfef2f2, roofHex: 0x9a3412, isShop: false, facing: 'west', floors: 2 },
-  { id: 'city_villa_2', x: 99, z: 39, width: 8.4, depth: 10.0, height: 4.5, wallHex: 0xecfdf5, roofHex: 0x065f46, isShop: false, facing: 'west', floors: 2 },
-  { id: 'city_school', x: 99.5, z: 54, width: 9.2, depth: 11.4, height: 6.2, wallHex: 0xf1f5f9, roofHex: 0x7c2d12, isShop: true, facing: 'west', floors: 2 },
-  { id: 'city_apt_2', x: 99, z: 69, width: 8.4, depth: 10.4, height: 8.6, wallHex: 0xe2e8f0, roofHex: 0x334155, isShop: false, facing: 'west', floors: 3 },
+  // 1-TUMAN: MARKAZ (south side of road_town_south z:54, facing north)
+  { id: 'town_cafe', x: 14, z: 66.5, width: 11, depth: 8, height: 4.8, wallHex: 0xf6ecd6, roofHex: 0x0e7490, isShop: true, facing: 'north', style: 'cafe', labelUz: 'CHOYXONA' },
+  { id: 'town_school', x: 30.5, z: 67, width: 15, depth: 8.8, height: 6.8, wallHex: 0xf3e7cf, roofHex: 0x9a3412, isShop: false, facing: 'north', floors: 2, style: 'school', labelUz: 'MAKTAB' },
+  { id: 'town_hall', x: 49, z: 67, width: 15, depth: 9.2, height: 7.4, wallHex: 0xefe9dc, roofHex: 0x0f766e, isShop: false, facing: 'north', floors: 2, style: 'hall', labelUz: 'HOKIMIYAT' },
+  { id: 'town_hospital', x: 67.5, z: 67, width: 14, depth: 9, height: 7.2, wallHex: 0xf8fafc, roofHex: 0x334155, isShop: false, facing: 'north', floors: 2, style: 'hospital', labelUz: 'SHIFOXONA' },
+  // West Downtown Plaza (east of hwy_ns_main, facing west)
+  { id: 'city_bank', x: 11.5, z: 81.5, width: 8.6, depth: 11.2, height: 10.2, wallHex: 0xebe4d4, roofHex: 0x1e293b, isShop: true, facing: 'west', floors: 3, style: 'bank', labelUz: 'BANK' },
+  { id: 'city_bakery', x: 11.5, z: 96.5, width: 8.6, depth: 10.4, height: 5.0, wallHex: 0xfde8c8, roofHex: 0xb45309, isShop: true, facing: 'west', floors: 1, style: 'bakery', labelUz: 'NONVOYXONA' },
+
+  // 2-TUMAN: BOZOR (East Commercial & Grand Covered Bazaar)
+  { id: 'grand_bazaar', x: 129, z: 33, width: 24, depth: 16, height: 7.6, wallHex: 0xf1e5ce, roofHex: 0x0e7490, isShop: true, facing: 'south', floors: 2, style: 'bazaar', labelUz: 'BOZOR' },
+  { id: 'bazaar_supermarket', x: 108, z: 66.5, width: 14, depth: 9, height: 7.2, wallHex: 0xf3eee4, roofHex: 0x1e3a8a, isShop: true, facing: 'north', floors: 2, style: 'supermarket', labelUz: 'MARKET' },
+  { id: 'bazaar_pharmacy', x: 129, z: 66.5, width: 12, depth: 8.4, height: 6.4, wallHex: 0xf0fdf4, roofHex: 0x065f46, isShop: true, facing: 'north', floors: 2, style: 'pharmacy', labelUz: 'DORIXONA' },
+  { id: 'bazaar_restaurant', x: 150, z: 66.5, width: 14, depth: 9, height: 5.4, wallHex: 0xf8e5c5, roofHex: 0x9a3412, isShop: true, facing: 'north', floors: 1, style: 'restaurant', labelUz: 'OSH MARKAZI' },
+
+  // 3-TUMAN: TURAR-JOY (Jome Masjidi + Enclosed Courtyard Villas + Classic Apartments)
+  { id: 'jome_masjid', x: 129, z: 100, width: 20, depth: 16, height: 9.2, wallHex: 0xf8f3e8, roofHex: 0x0e7490, isShop: false, facing: 'south', floors: 2, style: 'mosque', labelUz: 'JOME MASJIDI' },
+  { id: 'villa_e1', x: 103, z: 142, width: 11, depth: 9.5, height: 6.4, wallHex: 0xf5ecd8, roofHex: 0xb45309, isShop: false, facing: 'south', floors: 2, style: 'villa', hasCourtyard: true, courtyardW: 20, courtyardD: 24 },
+  { id: 'villa_e2', x: 129, z: 142, width: 11.5, depth: 9.5, height: 6.6, wallHex: 0xebd9be, roofHex: 0x0f766e, isShop: false, facing: 'south', floors: 2, style: 'villa', hasCourtyard: true, courtyardW: 21, courtyardD: 24 },
+  { id: 'villa_e3', x: 154, z: 142, width: 11, depth: 9.5, height: 6.4, wallHex: 0xf4dfd0, roofHex: 0x334155, isShop: false, facing: 'south', floors: 2, style: 'villa', hasCourtyard: true, courtyardW: 20, courtyardD: 24 },
+  // South-Central Classic Residences & Courtyard Villa (south of park road z:114)
+  { id: 'apt_sc1', x: 18, z: 132, width: 15, depth: 10.5, height: 12.6, wallHex: 0xeee5d5, roofHex: 0x334155, isShop: true, facing: 'north', floors: 4, style: 'apartment' },
+  { id: 'apt_sc2', x: 39, z: 132, width: 14, depth: 10, height: 10.2, wallHex: 0xe6d4bc, roofHex: 0x9a3412, isShop: true, facing: 'north', floors: 3, style: 'apartment' },
+  { id: 'villa_sc1', x: 64, z: 140, width: 11, depth: 9.5, height: 6.4, wallHex: 0xf5eee2, roofHex: 0x991b1b, isShop: false, facing: 'south', floors: 2, style: 'villa', hasCourtyard: true, courtyardW: 20, courtyardD: 24 },
 ];
 
 export const LIVESTOCK_ZONES = {
@@ -62,25 +100,25 @@ export const LIVESTOCK_ZONES = {
 } as const;
 
 export const ROAD_SEGMENTS: RoadSegmentDef[] = [
-  // Primary North-South Trans-Valley Expressway (z: -1220..1220)
+  // Primary North-South Trans-Valley Expressway (flush with Grand Valley Ring: z -965..965)
   {
     id: 'hwy_ns_main',
     x: -4,
     z: 0,
     width: 10,
-    length: 2440,
+    length: 1930,
     orientation: 'ns',
     surface: 'asphalt',
     speedLimitKmh: 80,
     hasGuardrail: true,
   },
-  // Northern East-West Trans-Valley Expressway (x: -1220..1220)
+  // Northern East-West Trans-Valley Expressway (flush with Grand Valley Ring: x -965..965)
   {
     id: 'hwy_ew_north',
     x: 0,
     z: -66,
     width: 10,
-    length: 2440,
+    length: 1930,
     orientation: 'ew',
     surface: 'asphalt',
     speedLimitKmh: 80,
@@ -212,51 +250,102 @@ export const ROAD_SEGMENTS: RoadSegmentDef[] = [
     surface: 'asphalt',
     speedLimitKmh: 70,
   },
-  // Farmyard & Shop East-West Avenue (south of Field 1 & Field 2)
+  // Farmyard & Shop East-West Avenue (flush between track_west_fields -82 and road_ns_east +84)
   {
     id: 'hwy_ew_farm',
-    x: 0,
+    x: 1,
     z: 8,
     width: 9,
-    length: 204,
+    length: 174,
     orientation: 'ew',
     surface: 'asphalt',
     speedLimitKmh: 30,
   },
-  // Shahar Boulevard linking Main Highway to East Connector
+  // Shahar Boulevard linking Main Highway (-4) to East Connector (+84)
   {
     id: 'road_town_south',
     x: 40,
     z: 54,
     width: 8,
-    length: 88,
+    length: 92,
     orientation: 'ew',
     surface: 'asphalt',
     speedLimitKmh: 30,
   },
-  // Eastern Connector Road (North Hwy <-> Bozor elevatori & East City Quarter)
+  // Eastern Connector Road (North Hwy -66 <-> Bozor elevatori +88 & East City Quarter)
   {
     id: 'road_ns_east',
     x: 84,
     z: 11,
     width: 8.4,
-    length: 154,
+    length: 158,
     orientation: 'ns',
     surface: 'asphalt',
     speedLimitKmh: 50,
   },
-  // Western Dirt Field Access Track (west of Field 1, clear of crops)
+  // Extended City Grid Avenues (Bazaar Boulevard, Park Ave, Mid Connector, East Ave, South Blvd)
+  {
+    id: 'road_city_bazaar_ew',
+    x: 130,
+    z: 54,
+    width: 8.0,
+    length: 92,
+    orientation: 'ew',
+    surface: 'asphalt',
+    speedLimitKmh: 30,
+  },
+  {
+    id: 'road_city_park_ew',
+    x: 40,
+    z: 114,
+    width: 7.4,
+    length: 90,
+    orientation: 'ew',
+    surface: 'asphalt',
+    speedLimitKmh: 30,
+  },
+  {
+    id: 'road_city_mid_ns',
+    x: 84,
+    z: 126,
+    width: 8.4,
+    length: 78,
+    orientation: 'ns',
+    surface: 'asphalt',
+    speedLimitKmh: 40,
+  },
+  {
+    id: 'road_city_east_ns',
+    x: 172,
+    z: 108,
+    width: 8.0,
+    length: 116,
+    orientation: 'ns',
+    surface: 'asphalt',
+    speedLimitKmh: 40,
+  },
+  {
+    id: 'road_city_south_ew',
+    x: 84,
+    z: 162,
+    width: 8.4,
+    length: 184,
+    orientation: 'ew',
+    surface: 'asphalt',
+    speedLimitKmh: 40,
+  },
+  // Western Dirt Field Access Track (west of Field 1, flush between -66 and +8)
   {
     id: 'track_west_fields',
     x: -82,
     z: -29,
     width: 5.8,
-    length: 74,
+    length: 76,
     orientation: 'ns',
     surface: 'dirt',
     speedLimitKmh: 30,
   },
-  // Livestock Farm Road (Chorvachilik va Otchilik Fermasi)
+  // Livestock Farm Road (Chorvachilik va Otchilik Fermasi, flush with hwy_ns_main -4)
   {
     id: 'spur_livestock',
     x: -44,
@@ -267,46 +356,46 @@ export const ROAD_SEGMENTS: RoadSegmentDef[] = [
     surface: 'dirt',
     speedLimitKmh: 30,
   },
-  // Tegirmon Approach Spur
+  // Tegirmon Approach Spur (flush with hwy_ew_north -66)
   {
     id: 'spur_tegirmon',
     x: -86,
     z: -74,
     width: 8,
-    length: 16,
+    length: 18,
     orientation: 'ns',
     surface: 'dirt',
     speedLimitKmh: 30,
   },
-  // Gavan ombori Approach Spur
+  // Gavan ombori Approach Spur (flush with hwy_ew_north -66)
   {
     id: 'spur_gavan',
     x: 68,
     z: -74,
     width: 8,
-    length: 16,
+    length: 18,
     orientation: 'ns',
     surface: 'asphalt',
     speedLimitKmh: 30,
   },
-  // Bozor elevatori Approach Spur
+  // Bozor elevatori Approach Spur (flush with road_ns_east +84)
   {
     id: 'spur_elevator',
     x: 76,
     z: 88,
     width: 8,
-    length: 16,
+    length: 18,
     orientation: 'ew',
     surface: 'asphalt',
     speedLimitKmh: 30,
   },
-  // Outer Regional Sell Hub Spurs
+  // Outer Regional Sell Hub Spurs (flush with Ring Expressway)
   {
     id: 'spur_shimol_baza',
     x: -180,
     z: -948,
     width: 9,
-    length: 26,
+    length: 28,
     orientation: 'ns',
     surface: 'asphalt',
     speedLimitKmh: 40,
@@ -316,7 +405,7 @@ export const ROAD_SEGMENTS: RoadSegmentDef[] = [
     x: -946,
     z: 180,
     width: 9,
-    length: 28,
+    length: 30,
     orientation: 'ew',
     surface: 'asphalt',
     speedLimitKmh: 40,
@@ -326,12 +415,206 @@ export const ROAD_SEGMENTS: RoadSegmentDef[] = [
     x: 320,
     z: 946,
     width: 9,
-    length: 26,
+    length: 28,
     orientation: 'ns',
     surface: 'asphalt',
     speedLimitKmh: 40,
   },
+  // Regional Outpost Dirt Access Spurs connecting outer corners (-960,-960) & (960,-960)
+  {
+    id: 'spur_outpost_nw_x',
+    x: -1010,
+    z: -960,
+    width: 7.0,
+    length: 102,
+    orientation: 'ew',
+    surface: 'dirt',
+    speedLimitKmh: 40,
+  },
+  {
+    id: 'spur_outpost_nw_z',
+    x: -1060,
+    z: -1000,
+    width: 7.0,
+    length: 84,
+    orientation: 'ns',
+    surface: 'dirt',
+    speedLimitKmh: 40,
+  },
+  {
+    id: 'spur_outpost_se_x',
+    x: 1010,
+    z: -960,
+    width: 7.0,
+    length: 102,
+    orientation: 'ew',
+    surface: 'dirt',
+    speedLimitKmh: 40,
+  },
+  {
+    id: 'spur_outpost_se_z',
+    x: 1060,
+    z: -1000,
+    width: 7.0,
+    length: 84,
+    orientation: 'ns',
+    surface: 'dirt',
+    speedLimitKmh: 40,
+  },
 ];
+
+export interface RoadIntersectionDef {
+  id: string;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  isTownCrosswalk: boolean;
+}
+
+export const ROAD_INTERSECTIONS: RoadIntersectionDef[] = (() => {
+  const list: RoadIntersectionDef[] = [];
+  const asphaltSegs = ROAD_SEGMENTS.filter((s) => s.surface === 'asphalt');
+  for (let i = 0; i < asphaltSegs.length; i++) {
+    const a = asphaltSegs[i];
+    if (a.orientation !== 'ns') continue;
+    const aMinX = a.x - a.width * 0.5;
+    const aMaxX = a.x + a.width * 0.5;
+    const aMinZ = a.z - a.length * 0.5;
+    const aMaxZ = a.z + a.length * 0.5;
+    for (let j = 0; j < asphaltSegs.length; j++) {
+      const b = asphaltSegs[j];
+      if (b.orientation !== 'ew') continue;
+      const bMinX = b.x - b.length * 0.5;
+      const bMaxX = b.x + b.length * 0.5;
+      const bMinZ = b.z - b.width * 0.5;
+      const bMaxZ = b.z + b.width * 0.5;
+
+      const ox = Math.min(aMaxX, bMaxX) - Math.max(aMinX, bMinX);
+      const oz = Math.min(aMaxZ, bMaxZ) - Math.max(aMinZ, bMinZ);
+      if (ox > 1 && oz > 1) {
+        const cx = (Math.max(aMinX, bMinX) + Math.min(aMaxX, bMaxX)) * 0.5;
+        const cz = (Math.max(aMinZ, bMinZ) + Math.min(aMaxZ, bMaxZ)) * 0.5;
+        const isTownCrosswalk =
+          (a.id === 'hwy_ns_main' ||
+            a.id === 'road_ns_east' ||
+            a.id === 'road_city_mid_ns' ||
+            a.id === 'road_city_east_ns') &&
+          (b.id === 'hwy_ew_farm' ||
+            b.id === 'road_town_south' ||
+            b.id === 'road_city_bazaar_ew' ||
+            b.id === 'road_city_park_ew' ||
+            b.id === 'road_city_south_ew');
+        list.push({
+          id: `ix_${a.id}_${b.id}`,
+          x: cx,
+          z: cz,
+          width: ox + 0.25,
+          depth: oz + 0.25,
+          isTownCrosswalk,
+        });
+      }
+    }
+  }
+  return list;
+})();
+
+export interface RoadDefectDef {
+  id: string;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  rotY: number;
+  kind: 'patch' | 'pothole';
+  surface: 'asphalt' | 'dirt';
+}
+
+function hash01(seed: number): number {
+  const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+export const ROAD_DEFECTS: RoadDefectDef[] = (() => {
+  const defects: RoadDefectDef[] = [];
+  const nearIntersection = (px: number, pz: number, margin: number): boolean => {
+    for (const ix of ROAD_INTERSECTIONS) {
+      if (
+        Math.abs(px - ix.x) < ix.width * 0.5 + margin &&
+        Math.abs(pz - ix.z) < ix.depth * 0.5 + margin
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
+    const seg = ROAD_SEGMENTS[si];
+    if (seg.length < 48) continue; // Keep short approach spurs crisp and smooth
+    const isDirt = seg.surface === 'dirt';
+    const step = seg.length > 500 ? 78 : isDirt ? 18 : 30;
+    const count = Math.max(1, Math.floor((seg.length - 30) / step));
+
+    for (let k = 0; k < count; k++) {
+      const seed = si * 197 + k * 31 + 7;
+      if (hash01(seed) < (isDirt ? 0.28 : 0.42)) continue;
+      const t = ((k + 0.5) / count - 0.5) * (seg.length - 28);
+      const jitterAlong = (hash01(seed + 3) - 0.5) * (step * 0.42);
+      const along = t + jitterAlong;
+      const laneOffset = (hash01(seed + 5) - 0.5) * (seg.width * 0.52);
+
+      const px = seg.orientation === 'ns' ? seg.x + laneOffset : seg.x + along;
+      const pz = seg.orientation === 'ns' ? seg.z + along : seg.z + laneOffset;
+      if (nearIntersection(px, pz, 9)) continue;
+
+      const isPothole = hash01(seed + 11) > (isDirt ? 0.35 : 0.56);
+      const w = isPothole
+        ? 1.45 + hash01(seed + 13) * 1.1
+        : 2.2 + hash01(seed + 13) * 1.8;
+      const d = isPothole
+        ? 1.2 + hash01(seed + 17) * 0.9
+        : 3.0 + hash01(seed + 17) * 2.6;
+      const baseRot = seg.orientation === 'ew' ? Math.PI / 2 : 0;
+      const rotY = baseRot + (hash01(seed + 19) - 0.5) * (isPothole ? 0.9 : 0.08);
+
+      defects.push({
+        id: `def_${seg.id}_${k}`,
+        x: px,
+        z: pz,
+        width: w,
+        depth: d,
+        rotY,
+        kind: isPothole ? 'pothole' : 'patch',
+        surface: seg.surface,
+      });
+    }
+  }
+  return defects;
+})();
+
+export function queryRoadDefectAt(x: number, z: number): 'none' | 'patch' | 'pothole' {
+  for (let i = 0; i < ROAD_DEFECTS.length; i++) {
+    const def = ROAD_DEFECTS[i];
+    const r = Math.max(def.width, def.depth) * 0.48;
+    const dx = x - def.x;
+    const dz = z - def.z;
+    if (dx * dx + dz * dz <= r * r) {
+      return def.kind;
+    }
+  }
+  return 'none';
+}
+
+export function isInsideRoadCorridor(x: number, z: number, margin = 15): boolean {
+  for (let i = 0; i < ROAD_SEGMENTS.length; i++) {
+    const seg = ROAD_SEGMENTS[i];
+    const halfW = (seg.orientation === 'ns' ? seg.width : seg.length) * 0.5 + margin;
+    const halfD = (seg.orientation === 'ns' ? seg.length : seg.width) * 0.5 + margin;
+    if (Math.abs(x - seg.x) <= halfW && Math.abs(z - seg.z) <= halfD) return true;
+  }
+  return false;
+}
 
 export const STATIC_COLLIDERS: BoxCollider[] = [
   // Red Barn at (22, 37)
@@ -384,11 +667,16 @@ export const STATIC_COLLIDERS: BoxCollider[] = [
   // City Buildings
   ...TOWN_BUILDINGS.map((b) => ({
     id: b.id,
-    minX: b.x - b.width * 0.5 - 0.2,
-    maxX: b.x + b.width * 0.5 + 0.2,
-    minZ: b.z - b.depth * 0.5 - 0.2,
-    maxZ: b.z + b.depth * 0.5 + 0.2,
+    minX: b.x - b.width * 0.5 - 0.35,
+    maxX: b.x + b.width * 0.5 + 0.35,
+    minZ: b.z - b.depth * 0.5 - 0.35,
+    maxZ: b.z + b.depth * 0.5 + 0.35,
   })),
+  // Mosque Twin Minaret Towers & Bazaar North Plaza
+  { id: 'mosque_minaret_w', minX: 113.5, maxX: 116.5, minZ: 88.5, maxZ: 91.5 },
+  { id: 'mosque_minaret_e', minX: 141.5, maxX: 144.5, minZ: 88.5, maxZ: 91.5 },
+  // Park Playground Equipment Pad
+  { id: 'park_playground', minX: 50.5, maxX: 59.5, minZ: 101.2, maxZ: 107.8 },
 ];
 
 export const POND_POS = { x: 36, z: 92, rx: 14, rz: 10 };
@@ -397,6 +685,16 @@ export const VALLEY_LAKES = [
   { id: 'oasis_north', x: 280, z: -760, rx: 120, rz: 85 },
   { id: 'grand_west', x: -680, z: 620, rx: 150, rz: 105 },
 ] as const;
+
+export const RIVER_HALF_WIDTH = 22;
+
+export function sampleRiverCenterX(z: number): number {
+  return -178 + Math.sin(z * 0.0038 + 0.4) * 28 + Math.cos(z * 0.0019) * 14;
+}
+
+export function sampleSeaShoreZ(x: number): number {
+  return 1070 + Math.sin(x * 0.0024 + 0.5) * 42 + Math.cos(x * 0.0052) * 18;
+}
 
 export function sampleTerrainHeight(x: number, z: number): number {
   let flatMask = 0;
@@ -411,19 +709,20 @@ export function sampleTerrainHeight(x: number, z: number): number {
   if (shopPadDist < 6) {
     flatMask = Math.max(flatMask, Math.min(1, (6 - shopPadDist) / 6));
   }
-  // Main Shahar & West Downtown flat terrace
-  const townPadDist = Math.max(Math.abs(x - 39) - 38, Math.abs(z - 67) - 10);
-  if (townPadDist < 6) {
-    flatMask = Math.max(flatMask, Math.min(1, (6 - townPadDist) / 6));
+  // Main Shahar, Markaz, Park, Bozor & Turar-joy flat terrace
+  const townPadDist = Math.max(Math.abs(x - 40) - 42, Math.abs(z - 86) - 28);
+  if (townPadDist < 8) {
+    flatMask = Math.max(flatMask, Math.min(1, (8 - townPadDist) / 8));
   }
-  const westCityDist = Math.max(Math.abs(x - 11) - 10, Math.abs(z - 84) - 15);
-  if (westCityDist < 6) {
-    flatMask = Math.max(flatMask, Math.min(1, (6 - westCityDist) / 6));
+  // East Bozor & Turar-joy terrace
+  const eastCityDist = Math.max(Math.abs(x - 130) - 46, Math.abs(z - 88) - 78);
+  if (eastCityDist < 10) {
+    flatMask = Math.max(flatMask, Math.min(1, (10 - eastCityDist) / 10));
   }
-  // East City Quarter terrace
-  const eastCityDist = Math.max(Math.abs(x - 98) - 10, Math.abs(z - 47) - 30);
-  if (eastCityDist < 6) {
-    flatMask = Math.max(flatMask, Math.min(1, (6 - eastCityDist) / 6));
+  // South-Central Residential terrace
+  const southResDist = Math.max(Math.abs(x - 40) - 42, Math.abs(z - 138) - 26);
+  if (southResDist < 8) {
+    flatMask = Math.max(flatMask, Math.min(1, (8 - southResDist) / 8));
   }
   // Livestock Farm terrace (Ot va Sigir Fermasi)
   const livestockDist = Math.max(Math.abs(x - (-49)) - 38, Math.abs(z - 87) - 18);
@@ -442,13 +741,13 @@ export function sampleTerrainHeight(x: number, z: number): number {
     }
   }
 
-  // Roads + shoulder blend
+  // Roads + wide shoulder blend (prevents coarse terrain triangles from poking through highways)
   for (const seg of ROAD_SEGMENTS) {
-    const halfW = (seg.orientation === 'ns' ? seg.width : seg.length) * 0.5 + 3.5;
-    const halfD = (seg.orientation === 'ns' ? seg.length : seg.width) * 0.5 + 3.5;
+    const halfW = (seg.orientation === 'ns' ? seg.width : seg.length) * 0.5 + 14;
+    const halfD = (seg.orientation === 'ns' ? seg.length : seg.width) * 0.5 + 14;
     const rd = Math.max(Math.abs(x - seg.x) - halfW, Math.abs(z - seg.z) - halfD);
-    if (rd < 7) {
-      flatMask = Math.max(flatMask, Math.min(1, (7 - rd) / 7));
+    if (rd < 16) {
+      flatMask = Math.max(flatMask, Math.min(1, (16 - rd) / 16));
     }
   }
 
@@ -492,27 +791,48 @@ export function sampleTerrainHeight(x: number, z: number): number {
     }
   }
 
-  const dist = Math.max(Math.abs(x), Math.abs(z));
-  const valleySwell =
-    (Math.sin(x * 0.018 + 0.7) * Math.cos(z * 0.016 - 0.4) * 1.45 +
-      Math.sin((x + z) * 0.0065) * 1.85 +
-      Math.cos(x * 0.0045 - z * 0.0052) * 1.15 +
-      0.65) *
-    (1 - flatMask);
-
-  // Outer Valley Alpine Mountain Ring (beyond 1140m from origin, keeping flat roads/outposts clear)
-  let mountain = 0;
-  if (dist > 1140) {
-    const t = (dist - 1140) / 360;
-    const ridgeNoise =
-      Math.sin(x * 0.0095) * Math.cos(z * 0.0095) * 16 +
-      Math.sin((x - z) * 0.017) * 9.5;
-    mountain =
-      (Math.pow(t, 1.35) * 58 + ridgeNoise * Math.min(1, t * 1.4)) *
-      (1 - flatMask * 0.92);
+  // Meandering North-South Riverbed ("daryo") carved gracefully through the valley
+  const riverCx = sampleRiverCenterX(z);
+  const riverDist = Math.abs(x - riverCx);
+  if (z > -1350 && z < 1180 && riverDist < RIVER_HALF_WIDTH + 18) {
+    const rt = Math.max(0, 1 - riverDist / (RIVER_HALF_WIDTH + 14));
+    const riverCarve = -3.2 * Math.pow(rt, 1.6);
+    // Do not erase road bridge decks? Roads stay flat at y=0, water is at -0.55 so river flows cleanly beneath road bridges!
+    pondDepth = Math.min(pondDepth, riverCarve);
   }
 
-  return Math.max(-3.4, valleySwell + pondDepth + Math.max(0, mountain));
+  // Wide Open Rolling Plains & Golden Meadow Swells (no enclosing wall!)
+  const valleySwell =
+    (Math.sin(x * 0.014 + 0.7) * Math.cos(z * 0.013 - 0.4) * 1.15 +
+      Math.sin((x + z) * 0.0045) * 1.55 +
+      Math.cos(x * 0.0035 - z * 0.0042) * 1.05 +
+      0.45) *
+    (1 - flatMask);
+
+  // One-Sided Dramatic Jagged Alpine Mountain Range ONLY along the North/NW horizon (z < -1040)
+  let mountain = 0;
+  if (z < -1020) {
+    const tNorth = Math.min(1.6, (-1020 - z) / 560);
+    // Natural ridge variation so peaks taper gently on far East/West instead of forming a boxy wall
+    const spanFade = Math.max(0.18, 1 - Math.pow(Math.max(0, Math.abs(x + 120) - 980) / 1400, 1.4));
+    // Ridged multifractal math creates sharp dramatic craggy peaks (never rounded hills!)
+    const r1 = 1 - Math.abs(Math.sin(x * 0.0038 + z * 0.0021));
+    const r2 = 1 - Math.abs(Math.sin(x * 0.0092 - z * 0.0064 + 1.3));
+    const r3 = 1 - Math.abs(Math.cos(x * 0.018 + z * 0.015));
+    const sharpRidge = Math.pow(r1, 2.2) * 165 + Math.pow(r2, 2.0) * 68 + r3 * 22;
+    const baseLift = Math.pow(tNorth, 1.45) * 95;
+    mountain = (baseLift + sharpRidge * Math.min(1, tNorth * 1.35)) * spanFade * (1 - flatMask * 0.94);
+  }
+
+  // Sweeping Southern Golden Coastline sloping gently into the Vast Sea ("dengiz")
+  let seaSlope = 0;
+  const shoreZ = sampleSeaShoreZ(x);
+  if (z > shoreZ - 70) {
+    const st = (z - (shoreZ - 70)) / 180;
+    seaSlope = -Math.min(5.2, Math.pow(Math.max(0, st), 1.35) * 4.2) * (1 - flatMask * 0.9);
+  }
+
+  return Math.max(-5.2, valleySwell + pondDepth + seaSlope + Math.max(0, mountain));
 }
 
 export function sampleTerrainSlope(
@@ -545,8 +865,7 @@ export function querySurfaceAt(x: number, z: number): SurfaceQueryResult {
     if (Math.abs(x - seg.x) <= halfW && Math.abs(z - seg.z) <= halfD) {
       if (seg.surface === 'asphalt') {
         const nearTownZone =
-          (x >= -6 && x <= 78 && z >= 4 && z <= 96) ||
-          (x >= 79 && x <= 90 && z >= 18 && z <= 76) ||
+          (x >= -6 && x <= 178 && z >= 4 && z <= 168) ||
           SELL_POINTS.some((sp) => Math.hypot(x - sp.x, z - sp.z) < 20);
         const centralHwyZone = Math.abs(x) < 110 && Math.abs(z) < 110;
         return {

@@ -5,6 +5,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   CameraMode,
   CropType,
+  DisasterState,
+  DisasterType,
   FieldCell,
   FieldId,
   FieldRuntime,
@@ -40,6 +42,7 @@ import {
   createHarvesterGroup,
   createHorseGroup,
   createImplementGroup,
+  createSupercarGroup,
   createTractorGroup,
   disposeObject3D,
   getTractorTierScale,
@@ -58,8 +61,12 @@ import {
 } from './textures';
 import {
   FUEL_STATION_POS,
+  isInsideRoadCorridor,
   LIVESTOCK_ZONES,
+  queryRoadDefectAt,
   querySurfaceAt,
+  RIVER_HALF_WIDTH,
+  sampleRiverCenterX,
   sampleTerrainHeight,
   sampleTerrainSlope,
   STATIC_COLLIDERS,
@@ -90,6 +97,17 @@ export interface VirtualInputState {
   steer: number; // -1..1
 }
 
+const DISASTER_NAMES_UZ: Record<DisasterType, string> = {
+  clear: 'Ochiq havo',
+  storm: 'Jala va Momaqaldiroq',
+  sandstorm: "Qum Bo'roni",
+  drought: "Qurg'oqchilik",
+  wind: 'Kuchli Shamol',
+  hail: "Do'l",
+};
+
+const DISASTER_POOL: DisasterType[] = ['storm', 'sandstorm', 'drought', 'wind', 'hail'];
+
 export class FarmSimulationEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: EngineCallbacks;
@@ -99,6 +117,7 @@ export class FarmSimulationEngine {
   private readonly controls: OrbitControls;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
+  private readonly rimLight: THREE.DirectionalLight;
   private readonly isSoftwareGl: boolean;
   private readonly clock = new THREE.Clock();
   private readonly audio = new FarmAudioEngine();
@@ -197,14 +216,33 @@ export class FarmSimulationEngine {
   private skyUniforms: {
     uSunDir: { value: THREE.Vector3 };
     uZenithColor: { value: THREE.Color };
+    uMidColor: { value: THREE.Color };
     uHorizonColor: { value: THREE.Color };
     uSunColor: { value: THREE.Color };
+    uTime: { value: number };
+    uStarFade: { value: number };
   };
   private cloudMesh: THREE.InstancedMesh;
-  private readonly cloudCount = 16;
-  private cloudPos = new Float32Array(16 * 3);
-  private cloudScale = new Float32Array(16 * 3);
-  private cloudSpeed = new Float32Array(16);
+  private readonly cloudCount = 28;
+  private cloudPos = new Float32Array(28 * 3);
+  private cloudScale = new Float32Array(28 * 3);
+  private cloudSpeed = new Float32Array(28);
+
+  // Soaring Animated Birds Flock (1 draw call, GPU wing flapping)
+  private birdMesh: THREE.InstancedMesh;
+  private readonly birdCount = 28;
+  private birdTimeUniform = { value: 0 };
+  private birdCenter = new Float32Array(28 * 2);
+  private birdRadius = new Float32Array(28);
+  private birdAlt = new Float32Array(28);
+  private birdSpeed = new Float32Array(28);
+  private birdPhase = new Float32Array(28);
+
+  // Natural Visible Wind Breeze Streaks & Pollen Motes (1 draw call)
+  private windBreezeMesh: THREE.InstancedMesh;
+  private readonly windBreezeCount = 120;
+  private breezePos = new Float32Array(120 * 3);
+  private breezeSpeed = new Float32Array(120);
 
   // Particle stream for combine -> tipper unloading & dust/exhaust/straw/grain InstancedMesh pool
   private unloadStreamMesh: THREE.Mesh;
@@ -216,6 +254,27 @@ export class FarmSimulationEngine {
   private pKind = new Uint8Array(96); // 0 = soil dust, 1 = exhaust smoke, 2 = golden chaff/straw, 3 = grain splash
   private pCursor = 0;
   private pEmitTimer = 0;
+
+  // Natural Disasters & Road Defect State
+  private disaster: DisasterState = {
+    type: 'clear',
+    nameUz: DISASTER_NAMES_UZ.clear,
+    intensity: 0,
+    remainingSec: 0,
+    autoEnabled: true,
+  };
+  private nextDisasterTimer = 70;
+  private lightningFlash = 0;
+  private lightningCooldown = 5.5;
+  private weatherWindTime = 0;
+  private potholeBump = 0;
+  private potholeRollKick = 0;
+  private potholeCooldown = 0;
+  private currentRoadDefect: 'none' | 'patch' | 'pothole' = 'none';
+  private weatherMesh: THREE.InstancedMesh;
+  private readonly weatherCount = 900;
+  private weatherPos = new Float32Array(900 * 3);
+  private weatherVel = new Float32Array(900);
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
@@ -237,7 +296,7 @@ export class FarmSimulationEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5),
     );
@@ -251,14 +310,16 @@ export class FarmSimulationEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    const skyColor = new THREE.Color(0x8ec3eb);
+    const skyColor = new THREE.Color(0x5fa4e8);
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2(0x8ec3eb, 0.00052);
+    // Crisp clear mountain air (aerial perspective without washing out foreground/midground)
+    this.scene.fog = new THREE.FogExp2(0x9ecff5, 0.00021);
 
-    // Mandatory RoomEnvironment PBR Reflection Map (safe fallback if unavailable)
+    // Subtle RoomEnvironment PBR reflection map (kept low intensity so shadows stay rich & deep)
     try {
       const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
       this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.36;
       pmremGenerator.dispose();
     } catch {
       // Fallback gracefully without env map if PMREM fails on constrained GPU
@@ -266,7 +327,7 @@ export class FarmSimulationEngine {
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(52, width / height, 0.5, 3600);
+    this.camera = new THREE.PerspectiveCamera(52, width / height, 0.5, 4800);
     this.camera.position.set(-14, 10, -10);
 
     // OrbitControls (used in Orbit mode; smoothly disabled in Chase mode)
@@ -281,26 +342,31 @@ export class FarmSimulationEngine {
       this.activeTransitioning = false;
     });
 
-    // Studio Daylight Rig: Warm Directional Key + Cool Hemisphere Fill
-    this.hemiLight = new THREE.HemisphereLight(0x9bd0ff, 0x556b3e, 0.78);
+    // High-Contrast Cinematic Daylight Rig: Vivid Warm Sun + Deep Azure Hemi + Cool Rim
+    this.hemiLight = new THREE.HemisphereLight(0x5da4f2, 0x3b4d24, 0.48);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.15);
-    this.sunLight.position.set(45, 68, 35);
+    this.sunLight = new THREE.DirectionalLight(0xfff0cc, 3.15);
+    this.sunLight.position.set(55, 82, 42);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
+    const smSize = this.isSoftwareGl ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.width = smSize;
+    this.sunLight.shadow.mapSize.height = smSize;
     this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 175;
-    const d = 58;
+    this.sunLight.shadow.camera.far = 260;
+    const d = 82;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.bias = -0.00045;
+    this.sunLight.shadow.normalBias = 0.028;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    this.rimLight = new THREE.DirectionalLight(0x7db8f5, 0.42);
+    this.rimLight.position.set(-60, 32, -45);
+    this.scene.add(this.rimLight);
 
     const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     this.contactShadowTex = createContactShadowTexture();
@@ -321,14 +387,17 @@ export class FarmSimulationEngine {
     ]);
     this.sharedFieldAssets = new SharedFieldAssets(maxAniso);
 
-    // Atmospheric Rayleigh Gradient Sky Dome + Sun Halo
+    // Physically-Inspired Atmospheric Sky Dome: Sapphire Zenith, Mie Sun Scatter, Cirrus Veil & Dusk Stars
     this.skyUniforms = {
       uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.35).normalize() },
-      uZenithColor: { value: new THREE.Color(0x3b7ac4) },
-      uHorizonColor: { value: new THREE.Color(0xb8dcf2) },
+      uZenithColor: { value: new THREE.Color(0x11499c) },
+      uMidColor: { value: new THREE.Color(0x3a82d6) },
+      uHorizonColor: { value: new THREE.Color(0x9cd0f5) },
       uSunColor: { value: new THREE.Color(0xfff1cf) },
+      uTime: { value: 0 },
+      uStarFade: { value: 0 },
     };
-    const skyGeo = new THREE.SphereGeometry(2400, 28, 18);
+    const skyGeo = new THREE.SphereGeometry(3400, 32, 22);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -345,17 +414,68 @@ export class FarmSimulationEngine {
       fragmentShader: `
         uniform vec3 uSunDir;
         uniform vec3 uZenithColor;
+        uniform vec3 uMidColor;
         uniform vec3 uHorizonColor;
         uniform vec3 uSunColor;
+        uniform float uTime;
+        uniform float uStarFade;
         varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = clamp(dir.y, 0.0, 1.0);
-          vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float halo = pow(sunDot, 12.0) * 0.36;
-          float disc = smoothstep(0.9965, 0.9992, sunDot) * 1.15;
-          sky += uSunColor * (halo + disc);
+          // Rich 3-stop Rayleigh sky gradient (Horizon -> Azure Mid -> Deep Sapphire Zenith)
+          vec3 lowToMid = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.36, h));
+          vec3 sky = mix(lowToMid, uZenithColor, smoothstep(0.28, 0.92, h));
+
+          // Mie forward-scattering golden glow near the sun & bright solar disc
+          vec3 sDir = normalize(uSunDir);
+          float sunDot = max(dot(dir, sDir), 0.0);
+          float wideGlow = pow(sunDot, 5.0) * 0.28;
+          float halo = pow(sunDot, 22.0) * 0.52;
+          float disc = smoothstep(0.9972, 0.9994, sunDot) * 1.45;
+          sky += uSunColor * (wideGlow + halo + disc);
+
+          // Crisp horizon haze band
+          float band = exp(-h * 11.0) * 0.24;
+          sky = mix(sky, mix(uHorizonColor, uSunColor, 0.35), band * (0.5 + 0.5 * sunDot));
+
+          // Subtle high-altitude wispy cirrus clouds
+          if (h > 0.06) {
+            vec2 uv = dir.xz / (h + 0.18) * 1.45 + vec2(uTime * 0.008, uTime * 0.002);
+            float n = valueNoise(uv * 2.2) * 0.6 + valueNoise(uv * 5.0 + 3.1) * 0.4;
+            float wisp = smoothstep(0.56, 0.84, n) * smoothstep(0.06, 0.28, h) * (1.0 - smoothstep(0.65, 0.98, h));
+            vec3 cirrusCol = mix(vec3(0.95, 0.97, 1.0), uSunColor, 0.3 + 0.3 * sunDot);
+            sky = mix(sky, cirrusCol, wisp * 0.28);
+          }
+
+          // Twinkling evening stars fading in smoothly after sunset
+          if (uStarFade > 0.01 && h > 0.14) {
+            vec2 starCell = floor(dir.xz / max(h, 0.2) * 140.0);
+            float r = hash21(starCell);
+            if (r > 0.988) {
+              float twinkle = 0.65 + 0.35 * sin(uTime * 3.0 + r * 90.0);
+              sky += vec3(0.95, 0.97, 1.0) * uStarFade * twinkle * smoothstep(0.14, 0.45, h) * 0.85;
+            }
+          }
+
           gl_FragColor = vec4(sky, 1.0);
         }
       `,
@@ -364,44 +484,70 @@ export class FarmSimulationEngine {
     this.skyMesh.frustumCulled = false;
     this.scene.add(this.skyMesh);
 
-    // Instanced Multi-Puff Drifting Clouds (1 draw call)
-    const puffA = new THREE.IcosahedronGeometry(4.2, 1);
-    puffA.scale(1.6, 0.58, 1.05);
-    const puffB = new THREE.IcosahedronGeometry(3.1, 1);
-    puffB.scale(1.3, 0.55, 0.95);
-    puffB.translate(3.8, -0.35, 0.6);
-    const puffC = new THREE.IcosahedronGeometry(2.9, 1);
-    puffC.scale(1.25, 0.52, 0.9);
-    puffC.translate(-3.4, -0.4, -0.5);
-    const cloudGeo = mergeGeometries([puffA, puffB, puffC]) || puffA;
-    puffA.dispose();
-    puffB.dispose();
-    puffC.dispose();
+    // Realistic 7-Puff Volumetric-Style Cumulus Clouds (bright sunlit tops, cool soft flat bases)
+    const puffSpecs: Array<[number, number, number, number, number, number, number]> = [
+      [0, 0.9, 0, 5.2, 2.7, 3.6, 1],
+      [-4.6, 0.25, 0.8, 3.9, 2.1, 3.1, 1],
+      [4.9, 0.35, -0.5, 4.1, 2.2, 3.2, 1],
+      [-2.1, 2.15, -0.9, 3.4, 2.3, 2.8, 1],
+      [2.2, 1.95, 0.7, 3.1, 2.0, 2.6, 1],
+      [-7.8, -0.55, 0.2, 2.8, 1.25, 2.4, 1],
+      [8.0, -0.5, 0.3, 2.9, 1.3, 2.5, 1],
+    ];
+    const cloudParts: THREE.BufferGeometry[] = puffSpecs.map(([px, py, pz, sx, sy, sz]) => {
+      const g = new THREE.IcosahedronGeometry(1.0, 2);
+      g.scale(sx, sy, sz);
+      // Soft flat cumulus condensation base
+      const pa = g.attributes.position;
+      for (let vi = 0; vi < pa.count; vi++) {
+        const yv = pa.getY(vi);
+        if (yv < -0.6) pa.setY(vi, -0.6 + (yv + 0.6) * 0.22);
+      }
+      g.translate(px, py, pz);
+      return g;
+    });
+    const cloudGeo = mergeGeometries(cloudParts) || cloudParts[0];
+    cloudParts.forEach((g) => g.dispose());
+    cloudGeo.computeVertexNormals();
+    // Shade cumulus undersides cool blue-slate and tops crisp warm white
+    const cPosAttr = cloudGeo.attributes.position;
+    const cCols = new Float32Array(cPosAttr.count * 3);
+    const cShade = new THREE.Color();
+    for (let vi = 0; vi < cPosAttr.count; vi++) {
+      const yNorm = THREE.MathUtils.clamp((cPosAttr.getY(vi) + 1.4) / 5.4, 0, 1);
+      cShade.setHex(0xb8c8dc).lerp(_partColor.setHex(0xffffff), Math.pow(yNorm, 0.75));
+      cCols[vi * 3] = cShade.r;
+      cCols[vi * 3 + 1] = cShade.g;
+      cCols[vi * 3 + 2] = cShade.b;
+    }
+    cloudGeo.setAttribute('color', new THREE.BufferAttribute(cCols, 3));
+
     const cloudMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.95,
+      vertexColors: true,
+      roughness: 1.0,
       metalness: 0.0,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.88,
       fog: false,
     });
     this.cloudMesh = new THREE.InstancedMesh(cloudGeo, cloudMat, this.cloudCount);
     this.cloudMesh.frustumCulled = false;
     for (let i = 0; i < this.cloudCount; i++) {
-      this.cloudPos[i * 3] = -1450 + ((i * 547) % 2900);
-      this.cloudPos[i * 3 + 1] = 115 + ((i * 13) % 45);
-      this.cloudPos[i * 3 + 2] = -1420 + ((i * 783) % 2840);
-      const baseS = 2.8 + (i % 4) * 0.85;
-      this.cloudScale[i * 3] = baseS * (1.15 + (i % 3) * 0.18);
-      this.cloudScale[i * 3 + 1] = baseS * 0.78;
-      this.cloudScale[i * 3 + 2] = baseS;
-      this.cloudSpeed[i] = 3.2 + (i % 5) * 0.85;
+      this.cloudPos[i * 3] = -1850 + ((i * 613) % 3700);
+      this.cloudPos[i * 3 + 1] = 118 + ((i * 29) % 88);
+      this.cloudPos[i * 3 + 2] = -1780 + ((i * 787) % 3560);
+      const baseS = 2.6 + (i % 5) * 1.15;
+      this.cloudScale[i * 3] = baseS * (1.15 + (i % 3) * 0.22);
+      this.cloudScale[i * 3 + 1] = baseS * (0.72 + (i % 2) * 0.16);
+      this.cloudScale[i * 3 + 2] = baseS * (0.95 + (i % 3) * 0.14);
+      this.cloudSpeed[i] = 2.8 + (i % 5) * 0.9;
       _partDummy.position.set(
         this.cloudPos[i * 3],
         this.cloudPos[i * 3 + 1],
         this.cloudPos[i * 3 + 2],
       );
-      _partDummy.rotation.set(0, (i * 0.7) % Math.PI, 0);
+      _partDummy.rotation.set(0, (i * 0.85) % Math.PI, 0);
       _partDummy.scale.set(
         this.cloudScale[i * 3],
         this.cloudScale[i * 3 + 1],
@@ -412,6 +558,72 @@ export class FarmSimulationEngine {
     }
     this.cloudMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.cloudMesh);
+
+    // Soaring Animated Valley Bird Flock (sleek flapping silhouette in 1 draw call)
+    const birdVerts = new Float32Array([
+      // Left wing triangle
+      0, 0, 0.35, -1.25, 0.08, -0.18, 0, 0, -0.35,
+      // Right wing triangle
+      0, 0, 0.35, 0, 0, -0.35, 1.25, 0.08, -0.18,
+      // Tail feather fan
+      0, 0, -0.3, -0.26, 0.02, -0.78, 0.26, 0.02, -0.78,
+    ]);
+    const birdGeo = new THREE.BufferGeometry();
+    birdGeo.setAttribute('position', new THREE.BufferAttribute(birdVerts, 3));
+    birdGeo.computeVertexNormals();
+    const birdMat = new THREE.MeshBasicMaterial({
+      color: 0x1e293b,
+      side: THREE.DoubleSide,
+    });
+    birdMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uBirdTime = this.birdTimeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uBirdTime;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float bPhase = 0.0;
+          #ifdef USE_INSTANCING
+            bPhase = instanceMatrix[3].x * 0.13 + instanceMatrix[3].z * 0.17;
+          #endif
+          float wingSpan = abs(transformed.x);
+          transformed.y += sin(uBirdTime * 6.5 + bPhase) * wingSpan * 0.42;`,
+        );
+    };
+    this.birdMesh = new THREE.InstancedMesh(birdGeo, birdMat, this.birdCount);
+    this.birdMesh.frustumCulled = false;
+    for (let i = 0; i < this.birdCount; i++) {
+      const flockGroup = i % 4;
+      this.birdCenter[i * 2] = flockGroup === 0 ? -155 : flockGroup === 1 ? 65 : flockGroup === 2 ? 220 : -30;
+      this.birdCenter[i * 2 + 1] = flockGroup === 0 ? -40 : flockGroup === 1 ? 85 : flockGroup === 2 ? 140 : 460;
+      this.birdRadius[i] = 48 + (i % 7) * 18;
+      this.birdAlt[i] = 28 + (i % 5) * 9.5;
+      this.birdSpeed[i] = 0.16 + (i % 4) * 0.04;
+      this.birdPhase[i] = (i * 0.92) % (Math.PI * 2);
+    }
+    this.scene.add(this.birdMesh);
+
+    // Subtle Natural Drifting Wind Breeze Streaks & Sunlit Pollen Motes (1 draw call)
+    const breezeGeo = new THREE.BoxGeometry(1.6, 0.025, 0.025);
+    const breezeMat = new THREE.MeshBasicMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    this.windBreezeMesh = new THREE.InstancedMesh(breezeGeo, breezeMat, this.windBreezeCount);
+    this.windBreezeMesh.frustumCulled = false;
+    for (let i = 0; i < this.windBreezeCount; i++) {
+      this.breezePos[i * 3] = (Math.random() - 0.5) * 110;
+      this.breezePos[i * 3 + 1] = 0.8 + Math.random() * 14;
+      this.breezePos[i * 3 + 2] = (Math.random() - 0.5) * 110;
+      this.breezeSpeed[i] = 7.5 + Math.random() * 8.5;
+    }
+    this.scene.add(this.windBreezeMesh);
 
     // Unloading grain stream visual
     const streamGeo = new THREE.CylinderGeometry(0.11, 0.25, 2.45, 8);
@@ -442,6 +654,30 @@ export class FarmSimulationEngine {
     }
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.particleMesh);
+
+    // Single-draw-call Atmospheric Weather Particle Pool (Rain / Hail / Sand / Wind debris)
+    const wGeo = new THREE.BoxGeometry(0.055, 1.0, 0.055);
+    const wMat = new THREE.MeshBasicMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    this.weatherMesh = new THREE.InstancedMesh(wGeo, wMat, this.weatherCount);
+    this.weatherMesh.frustumCulled = false;
+    this.weatherMesh.visible = false;
+    for (let i = 0; i < this.weatherCount; i++) {
+      this.weatherPos[i * 3] = (Math.random() - 0.5) * 84;
+      this.weatherPos[i * 3 + 1] = Math.random() * 34;
+      this.weatherPos[i * 3 + 2] = (Math.random() - 0.5) * 84;
+      this.weatherVel[i] = 0.78 + Math.random() * 0.45;
+      _partDummy.position.set(0, -50, 0);
+      _partDummy.scale.setScalar(0);
+      _partDummy.updateMatrix();
+      this.weatherMesh.setMatrixAt(i, _partDummy.matrix);
+    }
+    this.weatherMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.weatherMesh);
 
     this.worldHandles = buildValleyWorld(this.scene, maxAniso);
 
@@ -531,6 +767,49 @@ export class FarmSimulationEngine {
           dirtyCrops: true,
         });
       }
+      // Ensure existing players immediately receive the new Apex V12 Supercar in their fleet
+      if (!this.vehicles.some((v) => v.kind === 'supercar')) {
+        const sc = SHOP_CATALOG.find((i) => i.id === 'supercar_apex');
+        if (sc) {
+          this.vehicles.push({
+            uid: 'veh_supercar_1',
+            catalogId: sc.id,
+            nameUz: sc.nameUz,
+            kind: 'supercar',
+            colorHex: sc.colorHex,
+            accentHex: sc.accentHex,
+            x: 2.5,
+            z: 22,
+            heading: Math.PI,
+            speed: 0,
+            maxSpeed: sc.maxSpeed,
+            steerAngle: 0,
+            wheelSpin: 0,
+            pitch: 0,
+            roll: 0,
+            fuel: 100,
+            rpm: 950,
+            fourWheelDrive: true,
+            diffLock: false,
+            slipRatio: 0,
+            ptoSpin: 0,
+            frontAxleTilt: 0,
+            frontHitchLift: 1,
+            rearHitchLift: 1,
+            workWidth: 0,
+            capacity: 0,
+            fillLevel: 0,
+            fillCrop: null,
+            isWorking: false,
+            attachedImplementUid: null,
+            frontImplementUid: null,
+            aiActive: false,
+            aiTargetFieldId: null,
+            aiRowIndex: 0,
+            aiDir: -1,
+          });
+        }
+      }
       return;
     }
 
@@ -600,8 +879,46 @@ export class FarmSimulationEngine {
     const seeder = SHOP_CATALOG.find((i) => i.id === 'imp_seeder_s4')!;
     const tipper = SHOP_CATALOG.find((i) => i.id === 'imp_tipper_pts6')!;
     const frontWeight = SHOP_CATALOG.find((i) => i.id === 'imp_front_weight')!;
+    const supercar = SHOP_CATALOG.find((i) => i.id === 'supercar_apex')!;
 
     this.vehicles = [
+      {
+        uid: 'veh_supercar_1',
+        catalogId: supercar.id,
+        nameUz: supercar.nameUz,
+        kind: 'supercar',
+        colorHex: supercar.colorHex,
+        accentHex: supercar.accentHex,
+        x: 2.5,
+        z: 22,
+        heading: Math.PI,
+        speed: 0,
+        maxSpeed: supercar.maxSpeed,
+        steerAngle: 0,
+        wheelSpin: 0,
+        pitch: 0,
+        roll: 0,
+        fuel: 100,
+        rpm: 950,
+        fourWheelDrive: true,
+        diffLock: false,
+        slipRatio: 0,
+        ptoSpin: 0,
+        frontAxleTilt: 0,
+        frontHitchLift: 1,
+        rearHitchLift: 1,
+        workWidth: 0,
+        capacity: 0,
+        fillLevel: 0,
+        fillCrop: null,
+        isWorking: false,
+        attachedImplementUid: null,
+        frontImplementUid: null,
+        aiActive: false,
+        aiTargetFieldId: null,
+        aiRowIndex: 0,
+        aiDir: -1,
+      },
       {
         uid: 'veh_harvester_durdona',
         catalogId: durdona.id,
@@ -966,6 +1283,14 @@ export class FarmSimulationEngine {
         this.chevronTex,
         this.grainTex,
       );
+    } else if (v.kind === 'supercar') {
+      rig = createSupercarGroup(
+        v.colorHex,
+        v.accentHex,
+        this.contactShadowTex,
+        this.tireTreadTex,
+        this.dashboardCanvas.texture,
+      );
     } else {
       const tier =
         v.tier ?? SHOP_CATALOG.find((c) => c.id === v.catalogId)?.tier ?? 1;
@@ -979,7 +1304,7 @@ export class FarmSimulationEngine {
         this.grilleTex,
       );
     }
-    const vehGroundY = sampleTerrainHeight(v.x, v.z);
+    const vehGroundY = this.sampleDriveHeight(v.x, v.z);
     rig.root.position.set(v.x, vehGroundY, v.z);
     rig.root.rotation.y = v.heading;
     this.scene.add(rig.root);
@@ -1091,6 +1416,10 @@ export class FarmSimulationEngine {
     if (!v) return;
     this.audio.playHydraulic();
 
+    if (v.kind === 'supercar') {
+      this.pushToast('Supercarda agregat yoki jatka mavjud emas', 'info');
+      return;
+    }
     if (v.kind === 'harvester') {
       v.isWorking = !v.isWorking;
       this.pushToast(
@@ -1229,6 +1558,10 @@ export class FarmSimulationEngine {
       return;
     }
 
+    if (v.kind === 'supercar') {
+      this.pushToast('AI ishchi faqat traktor va kombaynlar uchun', 'info');
+      return;
+    }
     const profile = this.getAiWorkProfile(v);
     if (!profile) {
       this.pushToast("AI ishchi uchun avval kultivator yoki seyalka ulang", 'warning');
@@ -1323,6 +1656,40 @@ export class FarmSimulationEngine {
   public toggleMute(): void {
     const next = !this.audio.isMuted();
     this.audio.setMuted(next);
+    this.emitHudSnapshot();
+  }
+
+  public setDisaster(type: DisasterType): void {
+    this.audio.unlock();
+    this.audio.playClick(type === 'clear' ? 540 : 410);
+    this.disaster = {
+      ...this.disaster,
+      type,
+      nameUz: DISASTER_NAMES_UZ[type],
+      intensity: type === 'clear' ? 0 : Math.max(this.disaster.intensity, 0.35),
+      remainingSec: type === 'clear' ? 0 : 48,
+    };
+    this.nextDisasterTimer = type === 'clear' ? 68 : 60;
+    this.lightningCooldown = 2.5 + Math.random() * 4;
+    if (type === 'clear') {
+      this.pushToast('Ob-havo ochildi — osmon musaffo', 'success');
+    } else {
+      this.pushToast(`Tabiiy ofat: ${DISASTER_NAMES_UZ[type]}!`, 'warning');
+      if (type === 'storm') {
+        this.lightningFlash = 0.85;
+        this.audio.playThunder();
+      }
+    }
+    this.emitHudSnapshot();
+  }
+
+  public toggleAutoDisasters(): void {
+    this.audio.playClick(490);
+    this.disaster.autoEnabled = !this.disaster.autoEnabled;
+    this.pushToast(
+      this.disaster.autoEnabled ? "Tabiiy ofatlar: Avtomatik yoqildi" : "Tabiiy ofatlar: Avtomatik o'chirildi",
+      'info',
+    );
     this.emitHudSnapshot();
   }
 
@@ -1466,7 +1833,7 @@ export class FarmSimulationEngine {
     const sx = SHOP_YARD_POS.x - 8 + spawnOffset * 5.2;
     const sz = SHOP_YARD_POS.z - 4;
 
-    if (item.category === 'tractor' || item.category === 'harvester') {
+    if (item.category === 'tractor' || item.category === 'harvester' || item.category === 'supercar') {
       const veh: VehicleEntity = {
         uid: `veh_${Date.now()}_${Math.floor(Math.random() * 999)}`,
         catalogId: item.id,
@@ -1705,49 +2072,167 @@ export class FarmSimulationEngine {
     const sunY = Math.max(0.24, Math.sin(sunAngle) * 0.92);
     const sunZ = 0.44;
     this.skyUniforms.uSunDir.value.set(sunX, sunY, sunZ).normalize();
+    this.skyUniforms.uTime.value = this.clock.elapsedTime;
+    this.skyUniforms.uStarFade.value = THREE.MathUtils.clamp((dayProgress - 0.78) / 0.2, 0, 1);
 
-    // Color temperature shift: Dawn -> Midday -> Golden Hour -> Dusk
+    // Vivid color temperature shift: Crisp Sunrise -> Rich Midday Azure -> Golden Hour -> Deep Dusk
     if (dayProgress < 0.2) {
       const k = dayProgress / 0.2;
-      _cZenith.setHex(0x4b74b0).lerp(_cHemiSky.setHex(0x3b7ac4), k);
-      _cHorizon.setHex(0xf2be94).lerp(_cHemiGround.setHex(0xb8dcf2), k);
-      _cSun.setHex(0xffc994).lerp(_cPartColorHelper(0xfff3db), k);
-      this.sunLight.intensity = THREE.MathUtils.lerp(1.55, 2.25, k);
+      _cZenith.setHex(0x214a8c).lerp(_cHemiSky.setHex(0x11499c), k);
+      _cHorizon.setHex(0xf7aa68).lerp(_cHemiGround.setHex(0x9cd0f5), k);
+      _cSun.setHex(0xffbe7d).lerp(_cPartColorHelper(0xfff0cc), k);
+      this.skyUniforms.uMidColor.value.setHex(0x4f7eb8).lerp(_partColor.setHex(0x3a82d6), k);
+      this.sunLight.intensity = THREE.MathUtils.lerp(2.25, 3.15, k);
     } else if (dayProgress > 0.72) {
       const k = (dayProgress - 0.72) / 0.28;
-      _cZenith.setHex(0x3b7ac4).lerp(_cHemiSky.setHex(0x273c6b), k);
-      _cHorizon.setHex(0xb8dcf2).lerp(_cHemiGround.setHex(0xe39666), k);
-      _cSun.setHex(0xfff3db).lerp(_cPartColorHelper(0xffa45b), k);
-      this.sunLight.intensity = THREE.MathUtils.lerp(2.25, 1.35, k);
+      _cZenith.setHex(0x11499c).lerp(_cHemiSky.setHex(0x111f45), k);
+      _cHorizon.setHex(0x9cd0f5).lerp(_cHemiGround.setHex(0xeb7f4e), k);
+      _cSun.setHex(0xfff0cc).lerp(_cPartColorHelper(0xff8e53), k);
+      this.skyUniforms.uMidColor.value.setHex(0x3a82d6).lerp(_partColor.setHex(0x483f78), k);
+      this.sunLight.intensity = THREE.MathUtils.lerp(3.15, 1.65, k);
     } else {
-      _cZenith.setHex(0x3b7ac4);
-      _cHorizon.setHex(0xb8dcf2);
-      _cSun.setHex(0xfff3db);
-      this.sunLight.intensity = 2.25;
+      _cZenith.setHex(0x11499c);
+      _cHorizon.setHex(0x9cd0f5);
+      _cSun.setHex(0xfff0cc);
+      this.skyUniforms.uMidColor.value.setHex(0x3a82d6);
+      this.sunLight.intensity = 3.15;
+    }
+
+    // 1b. Dynamic Natural Disasters Cycle & Atmospheric Blending
+    if (this.disaster.type !== 'clear') {
+      this.disaster.intensity = THREE.MathUtils.damp(this.disaster.intensity, 1, 1.1, dt);
+      if (this.disaster.autoEnabled) {
+        this.disaster.remainingSec -= dt;
+        if (this.disaster.remainingSec <= 0) {
+          this.disaster.type = 'clear';
+          this.disaster.nameUz = DISASTER_NAMES_UZ.clear;
+          this.disaster.remainingSec = 0;
+          this.nextDisasterTimer = 65 + Math.random() * 35;
+          this.pushToast('Ob-havo barqarorlashdi', 'success');
+        }
+      }
+    } else {
+      this.disaster.intensity = THREE.MathUtils.damp(this.disaster.intensity, 0, 1.2, dt);
+      if (this.disaster.autoEnabled) {
+        this.nextDisasterTimer -= dt;
+        if (this.nextDisasterTimer <= 0) {
+          const picked = DISASTER_POOL[Math.floor(Math.random() * DISASTER_POOL.length)];
+          this.disaster.type = picked;
+          this.disaster.nameUz = DISASTER_NAMES_UZ[picked];
+          this.disaster.remainingSec = 42 + Math.random() * 24;
+          this.nextDisasterTimer = 75;
+          this.lightningCooldown = 2 + Math.random() * 4;
+          this.pushToast(`Tabiiy ofat boshlandi: ${DISASTER_NAMES_UZ[picked]}!`, 'warning');
+        }
+      }
+    }
+
+    const wType = this.disaster.type;
+    const wInt = this.disaster.intensity;
+    let cloudSpeedMult = 1.0;
+    // Ultra-crisp clear visibility with soft aerial perspective (dense mist reserved for disasters)
+    let fogDensityTarget = dayProgress > 0.78 || dayProgress < 0.14 ? 0.00032 : 0.00019;
+    let sunIntensityMult = 1.0;
+    let hemiIntensityMult = 1.0;
+    let windStrength = 1.0;
+
+    if (wType === 'storm' && wInt > 0.01) {
+      _cZenith.lerp(_cHemiSky.setHex(0x1f2b3a), 0.85 * wInt);
+      _cHorizon.lerp(_cHemiGround.setHex(0x465868), 0.85 * wInt);
+      _cSun.lerp(_partColor.setHex(0x8ba2bd), 0.7 * wInt);
+      sunIntensityMult = THREE.MathUtils.lerp(1, 0.34, wInt);
+      hemiIntensityMult = THREE.MathUtils.lerp(1, 0.62, wInt);
+      fogDensityTarget = THREE.MathUtils.lerp(fogDensityTarget, 0.0046, wInt);
+      cloudSpeedMult = 1 + 2.4 * wInt;
+      windStrength = 1 + 2.3 * wInt;
+      this.lightningCooldown -= dt;
+      if (this.lightningCooldown <= 0) {
+        this.lightningCooldown = 4.5 + Math.random() * 6.5;
+        this.lightningFlash = 1.0;
+        this.audio.playThunder();
+      }
+    } else if (wType === 'hail' && wInt > 0.01) {
+      _cZenith.lerp(_cHemiSky.setHex(0x364454), 0.8 * wInt);
+      _cHorizon.lerp(_cHemiGround.setHex(0x6c7c8e), 0.8 * wInt);
+      _cSun.lerp(_partColor.setHex(0xc2d5e8), 0.6 * wInt);
+      sunIntensityMult = THREE.MathUtils.lerp(1, 0.48, wInt);
+      fogDensityTarget = THREE.MathUtils.lerp(fogDensityTarget, 0.0038, wInt);
+      cloudSpeedMult = 1 + 2.0 * wInt;
+      windStrength = 1 + 2.0 * wInt;
+    } else if (wType === 'sandstorm' && wInt > 0.01) {
+      _cZenith.lerp(_cHemiSky.setHex(0xa8763e), 0.85 * wInt);
+      _cHorizon.lerp(_cHemiGround.setHex(0xcf9b5e), 0.9 * wInt);
+      _cSun.lerp(_partColor.setHex(0xf2be78), 0.75 * wInt);
+      sunIntensityMult = THREE.MathUtils.lerp(1, 0.62, wInt);
+      fogDensityTarget = THREE.MathUtils.lerp(fogDensityTarget, 0.0068, wInt);
+      cloudSpeedMult = 1 + 2.2 * wInt;
+      windStrength = 1 + 2.5 * wInt;
+    } else if (wType === 'drought' && wInt > 0.01) {
+      _cZenith.lerp(_cHemiSky.setHex(0x4b74a8), 0.45 * wInt);
+      _cHorizon.lerp(_cHemiGround.setHex(0xebd29b), 0.7 * wInt);
+      _cSun.lerp(_partColor.setHex(0xffe19c), 0.65 * wInt);
+      sunIntensityMult = THREE.MathUtils.lerp(1, 1.32, wInt);
+      fogDensityTarget = THREE.MathUtils.lerp(fogDensityTarget, 0.0011, wInt);
+      cloudSpeedMult = 0.5;
+      windStrength = 0.65;
+    } else if (wType === 'wind' && wInt > 0.01) {
+      _cHorizon.lerp(_cHemiGround.setHex(0x9cb4be), 0.35 * wInt);
+      fogDensityTarget = THREE.MathUtils.lerp(fogDensityTarget, 0.0012, wInt);
+      cloudSpeedMult = 1 + 2.9 * wInt;
+      windStrength = 1 + 3.0 * wInt;
+    }
+
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
+      const flash = this.lightningFlash * this.lightningFlash;
+      _cZenith.lerp(_cHemiSky.setHex(0xe2f0ff), flash * 0.7);
+      _cHorizon.lerp(_cHemiGround.setHex(0xf8fbff), flash * 0.7);
+      sunIntensityMult += flash * 3.4;
+      hemiIntensityMult += flash * 2.2;
     }
 
     this.skyUniforms.uZenithColor.value.copy(_cZenith);
     this.skyUniforms.uHorizonColor.value.copy(_cHorizon);
     this.skyUniforms.uSunColor.value.copy(_cSun);
     this.sunLight.color.copy(_cSun);
-    this.hemiLight.color.copy(_cZenith).lerp(_cHorizon, 0.55);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.65, 0.85, Math.sin(dayProgress * Math.PI));
+    this.sunLight.intensity *= sunIntensityMult;
+    this.hemiLight.color.copy(_cZenith).lerp(_cHorizon, 0.42);
+    this.hemiLight.intensity =
+      THREE.MathUtils.lerp(0.38, 0.52, Math.sin(dayProgress * Math.PI)) * hemiIntensityMult;
+    this.rimLight.intensity = THREE.MathUtils.lerp(0.28, 0.45, Math.sin(dayProgress * Math.PI)) * hemiIntensityMult;
+    this.rimLight.position.set(-sunX * 85, 38, -sunZ * 85);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(_cHorizon);
-      this.scene.fog.density = dayProgress > 0.78 || dayProgress < 0.14 ? 0.00072 : 0.00048;
+      this.scene.fog.density = fogDensityTarget;
+    }
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(_cHorizon).lerp(_cZenith, 0.42);
     }
     this.skyMesh.position.set(this.camera.position.x, 0, this.camera.position.z);
 
-    // Gentle cloud drift across the 2.7km sky
+    // Dynamic cloud lighting, tint & speed
+    const cloudMat = this.cloudMesh.material as THREE.MeshStandardMaterial;
+    if (wType === 'storm' || wType === 'hail') {
+      cloudMat.color.setHex(0x526275).lerp(_partColor.setHex(0xffffff), 1 - wInt * 0.85);
+    } else if (wType === 'sandstorm') {
+      cloudMat.color.setHex(0xd6a76c).lerp(_partColor.setHex(0xffffff), 1 - wInt * 0.75);
+    } else if (dayProgress > 0.72 || dayProgress < 0.2) {
+      cloudMat.color.copy(_cSun).lerp(_partColor.setHex(0xffffff), 0.38);
+    } else {
+      cloudMat.color.setHex(0xfffdf8);
+    }
+    cloudMat.opacity = wType === 'drought' ? THREE.MathUtils.lerp(0.86, 0.35, wInt) : 0.88;
+
+    // Cloud drift across the wide open sky
     for (let i = 0; i < this.cloudCount; i++) {
-      this.cloudPos[i * 3] += this.cloudSpeed[i] * dt;
-      if (this.cloudPos[i * 3] > 1650) this.cloudPos[i * 3] = -1650;
+      this.cloudPos[i * 3] += this.cloudSpeed[i] * cloudSpeedMult * dt;
+      if (this.cloudPos[i * 3] > 2050) this.cloudPos[i * 3] = -2050;
       _partDummy.position.set(
         this.cloudPos[i * 3],
         this.cloudPos[i * 3 + 1],
         this.cloudPos[i * 3 + 2],
       );
-      _partDummy.rotation.set(0, (i * 0.7) % Math.PI, 0);
+      _partDummy.rotation.set(0, (i * 0.85) % Math.PI, 0);
       _partDummy.scale.set(
         this.cloudScale[i * 3],
         this.cloudScale[i * 3 + 1],
@@ -1758,7 +2243,80 @@ export class FarmSimulationEngine {
     }
     this.cloudMesh.instanceMatrix.needsUpdate = true;
 
-    // Subtle pond & Grand Valley lakes water glint
+    // Soaring Animated Birds circling organically above river, forest, city & sea
+    this.birdTimeUniform.value = this.clock.elapsedTime;
+    const hideBirds = wType === 'storm' && wInt > 0.65;
+    this.birdMesh.visible = !hideBirds;
+    if (!hideBirds) {
+      for (let i = 0; i < this.birdCount; i++) {
+        const ang = this.birdPhase[i] + this.clock.elapsedTime * this.birdSpeed[i];
+        const r = this.birdRadius[i];
+        const bx = this.birdCenter[i * 2] + Math.cos(ang) * r;
+        const bz = this.birdCenter[i * 2 + 1] + Math.sin(ang) * r;
+        const by = this.birdAlt[i] + Math.sin(ang * 2.0 + i) * 2.8;
+        _partDummy.position.set(bx, by, bz);
+        _partDummy.rotation.set(0, -ang + Math.PI, Math.sin(ang) * 0.18);
+        const bs = 0.85 + (i % 3) * 0.28;
+        _partDummy.scale.setScalar(bs);
+        _partDummy.updateMatrix();
+        this.birdMesh.setMatrixAt(i, _partDummy.matrix);
+      }
+      this.birdMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Natural drifting wind breeze ribbons & sunlit motes across meadows around active camera/vehicle
+    const camAnchor = this.cameraMode === 'orbit' ? this.controls.target : this.camera.position;
+    const breezeMat = this.windBreezeMesh.material as THREE.MeshBasicMaterial;
+    breezeMat.opacity = Math.min(0.45, 0.13 + (windStrength - 1) * 0.08);
+    breezeMat.color.setHex(wType === 'sandstorm' ? 0xe5b878 : 0xf4f9ff);
+    for (let i = 0; i < this.windBreezeCount; i++) {
+      const ix = i * 3;
+      this.breezePos[ix] += this.breezeSpeed[i] * windStrength * dt;
+      this.breezePos[ix + 2] += Math.sin(this.clock.elapsedTime * 1.1 + i) * 1.8 * dt;
+      if (this.breezePos[ix] > 58) {
+        this.breezePos[ix] = -58;
+        this.breezePos[ix + 1] = 0.8 + ((i * 19) % 14);
+      }
+      const wx = camAnchor.x + this.breezePos[ix];
+      const wz = camAnchor.z + this.breezePos[ix + 2];
+      const wy = sampleTerrainHeight(wx, wz) + this.breezePos[ix + 1];
+      _partDummy.position.set(wx, wy, wz);
+      _partDummy.rotation.set(0, 0.08 * Math.sin(this.clock.elapsedTime + i), 0);
+      const streak = 0.75 + windStrength * 0.45 + (i % 3) * 0.3;
+      _partDummy.scale.set(streak, 1, 1);
+      _partDummy.updateMatrix();
+      this.windBreezeMesh.setMatrixAt(i, _partDummy.matrix);
+    }
+    this.windBreezeMesh.instanceMatrix.needsUpdate = true;
+
+    // Spin distant valley wind turbine rotors proportionally to wind strength
+    if (this.worldHandles?.turbineRotors) {
+      const spinRate = 0.75 * windStrength * dt;
+      for (const rotor of this.worldHandles.turbineRotors) {
+        rotor.rotation.z -= spinRate;
+      }
+    }
+
+    // Wet rainwater puddle sheen in potholes during storm / hail
+    if (this.worldHandles?.potholeMats) {
+      const wetFactor = wType === 'storm' ? wInt : wType === 'hail' ? wInt * 0.85 : 0;
+      for (let pm = 0; pm < this.worldHandles.potholeMats.length; pm++) {
+        const mat = this.worldHandles.potholeMats[pm];
+        mat.roughness = THREE.MathUtils.lerp(pm === 0 ? 0.88 : 0.94, 0.14, wetFactor);
+        mat.metalness = THREE.MathUtils.lerp(pm === 0 ? 0.06 : 0.02, 0.62, wetFactor);
+        mat.color.setHex(0xffffff).lerp(_partColor.setHex(0x88a8c4), wetFactor * 0.55);
+      }
+    }
+
+    // Update ambient weather audio bed, city life/traffic/night lights & weather particles
+    this.audio.updateWeather(wType, wInt);
+    this.stepCityLife(dt, wType, wInt);
+    this.stepWeatherParticles(dt, wType, wInt);
+
+    // Animated sea waves, flowing river current & subtle pond/lake glint
+    if (this.worldHandles?.waterTimeUniform) {
+      this.worldHandles.waterTimeUniform.value = this.clock.elapsedTime;
+    }
     const glint = Math.sin(this.clock.elapsedTime * 1.4) * 0.015;
     if (this.worldHandles?.waterMeshes && this.worldHandles.waterMeshes.length > 0) {
       this.worldHandles.waterMeshes.forEach((m, idx) => {
@@ -1775,14 +2333,16 @@ export class FarmSimulationEngine {
       this.fluctuateMarketPrices();
     }
 
-    // 3. Crop Growth across Fields
+    // 3. Crop Growth across Fields (drought slows growth; rain gently boosts it)
+    const growthWeatherMult =
+      wType === 'drought' ? 0.55 : wType === 'storm' ? 1.25 : wType === 'hail' ? 0.85 : 1.0;
     let anyFieldNeedsSync = false;
     this.fields.forEach((field) => {
       for (let i = 0; i < field.cells.length; i++) {
         const cell = field.cells[i];
         if (cell.soil === 'seeded' && cell.crop && cell.growth < 1) {
           const dur = CROPS[cell.crop].growDurationSec;
-          cell.growth = Math.min(1, cell.growth + (dt * this.timeScale) / dur);
+          cell.growth = Math.min(1, cell.growth + (dt * this.timeScale * growthWeatherMult) / dur);
           field.dirtyCrops = true;
           if (cell.growth >= 1) field.dirtyTexture = true;
           anyFieldNeedsSync = true;
@@ -1826,8 +2386,12 @@ export class FarmSimulationEngine {
     this.processHarvesterUnloading(dt);
     this.stepLivestock(dt);
 
-    // 6. Sync Field Visuals & Real-Time Wind Sway
-    this.sharedFieldAssets.windUniform.value = this.clock.elapsedTime;
+    // 6. Sync Field Visuals & Real-Time Wind Sway (faster & stronger during disasters)
+    this.weatherWindTime += dt * windStrength;
+    this.sharedFieldAssets.windUniform.value = this.weatherWindTime;
+    if (this.worldHandles?.foliageWindUniform) {
+      this.worldHandles.foliageWindUniform.value = this.weatherWindTime;
+    }
     this.cropSyncTimer += dt;
     if (this.cropSyncTimer >= 0.25 || !anyFieldNeedsSync) {
       this.cropSyncTimer = 0;
@@ -1838,16 +2402,18 @@ export class FarmSimulationEngine {
       });
     }
 
-    // 7. Update Audio, Dashboard Texture & Shadow Target around Active Vehicle
+    // 7. Update Audio, Dashboard Texture & Shadow Target around Active Vehicle / Orbit Target
     const active = this.getActiveVehicle();
+    const shadowX = this.cameraMode === 'orbit' ? this.controls.target.x : (active ? active.x : 0);
+    const shadowZ = this.cameraMode === 'orbit' ? this.controls.target.z : (active ? active.z : 0);
+    this.sunLight.target.position.set(shadowX, 0, shadowZ);
+    this.sunLight.position.set(
+      shadowX + sunX * 86,
+      Math.max(28, sunY * 96),
+      shadowZ + sunZ * 86,
+    );
     if (active) {
       this.audio.updateEngine(Math.abs(active.speed) / active.maxSpeed, active.isWorking);
-      this.sunLight.target.position.set(active.x, 0, active.z);
-      this.sunLight.position.set(
-        active.x + sunX * 68,
-        Math.max(22, sunY * 78),
-        active.z + sunZ * 68,
-      );
 
       this.dashRedrawTimer += dt;
       if (this.dashRedrawTimer >= (this.cameraMode === 'cockpit' ? 0.08 : 0.4)) {
@@ -1942,19 +2508,39 @@ export class FarmSimulationEngine {
       if (v.isWorking) loadFactor += 0.16 + cropCuttingLoad * 0.24;
     }
 
+    const isSupercar = v.kind === 'supercar';
     const powerHp = SHOP_CATALOG.find((c) => c.id === v.catalogId)?.power || 110;
-    const powerBonus = Math.min(1.48, powerHp / 135);
-    const effectiveLoad = THREE.MathUtils.clamp(loadFactor / powerBonus, 0.04, 0.82);
+    const powerBonus = isSupercar ? 2.6 : Math.min(1.48, powerHp / 135);
+    const effectiveLoad = isSupercar
+      ? THREE.MathUtils.clamp(surfaceInfo.rollingResistance * 0.9, 0.02, 0.25)
+      : THREE.MathUtils.clamp(loadFactor / powerBonus, 0.04, 0.82);
 
-    // 4WD, Diff-Lock, Ballast & Surface Traction + Wheel Slip Physics
+    // 4WD, Diff-Lock, Ballast, Surface & Weather Traction + Wheel Slip Physics
+    const weatherGripMult =
+      this.disaster.type === 'storm'
+        ? THREE.MathUtils.lerp(1, 0.72, this.disaster.intensity)
+        : this.disaster.type === 'hail'
+          ? THREE.MathUtils.lerp(1, 0.78, this.disaster.intensity)
+          : this.disaster.type === 'sandstorm'
+            ? THREE.MathUtils.lerp(1, 0.86, this.disaster.intensity)
+            : this.disaster.type === 'wind'
+              ? THREE.MathUtils.lerp(1, 0.94, this.disaster.intensity)
+              : 1.0;
+
     let traction =
-      surfaceInfo.surface === 'asphalt'
-        ? 1.0
+      (surfaceInfo.surface === 'asphalt'
+        ? isSupercar
+          ? 1.45
+          : 1.0
         : surfaceInfo.surface === 'dirt'
-          ? 0.84
+          ? isSupercar
+            ? 0.92
+            : 0.84
           : surfaceInfo.surface === 'grass'
-            ? 0.76
-            : 0.64;
+            ? isSupercar
+              ? 0.82
+              : 0.76
+            : 0.64) * weatherGripMult;
     if (v.kind === 'tractor') {
       if (v.fourWheelDrive && surfaceInfo.surface !== 'asphalt') traction += 0.2;
       if (v.diffLock) traction += 0.16;
@@ -1972,10 +2558,16 @@ export class FarmSimulationEngine {
       surfaceInfo.surface === 'asphalt'
         ? 1.05
         : surfaceInfo.surface === 'dirt'
-          ? 0.9
+          ? isSupercar
+            ? 0.78
+            : 0.9
           : surfaceInfo.surface === 'grass'
-            ? 0.8
-            : 0.72;
+            ? isSupercar
+              ? 0.66
+              : 0.8
+            : isSupercar
+              ? 0.58
+              : 0.72;
 
     const limpCap = v.fuel <= 0.1 ? 3.2 : Infinity;
     const workCap = v.isWorking
@@ -1983,43 +2575,54 @@ export class FarmSimulationEngine {
       : v.maxSpeed * surfaceSpeedCap * (1 - effectiveLoad * 0.28);
     const maxAllowed = Math.min(workCap, limpCap) * (1 - v.slipRatio * 0.42);
 
-    // Longitudinal gravity along vehicle heading from terrain slope
+    // Longitudinal gravity along vehicle heading from terrain slope (suppressed on flat asphalt bridge deck)
+    const onBridge =
+      isInsideRoadCorridor(v.x, v.z, 2.5) &&
+      v.z > -1300 &&
+      v.z < 1160 &&
+      Math.abs(v.x - sampleRiverCenterX(v.z)) < RIVER_HALF_WIDTH + 14;
     const fwdX = Math.sin(v.heading);
     const fwdZ = Math.cos(v.heading);
-    const slopeAlongHeading = terrain.slopeX * fwdX + terrain.slopeZ * fwdZ;
+    const slopeAlongHeading = onBridge ? 0 : terrain.slopeX * fwdX + terrain.slopeZ * fwdZ;
     const slopeAccel = -slopeAlongHeading * 5.6;
 
     const prevSpeed = v.speed;
     if (isHydraulicBraking) {
-      // Progressive hydraulic wheel braking towards zero
-      const brakeDecel = (7.2 + surfaceInfo.grip * 3.4) * dt;
+      // Progressive hydraulic / carbon-ceramic braking towards zero
+      const brakeDecel = (isSupercar ? 22.0 : 7.2 + surfaceInfo.grip * 3.4) * dt;
       if (Math.abs(v.speed) <= brakeDecel) {
         v.speed = 0;
       } else {
         v.speed -= Math.sign(v.speed) * brakeDecel;
       }
     } else if (isCoasting) {
-      // Natural rolling resistance + mild diesel compression braking (smooth coast!)
-      const coastDrag = 0.75 + surfaceInfo.rollingResistance * 14 + effectiveLoad * 1.3;
+      // Natural rolling resistance + mild engine compression braking
+      const coastDrag = (isSupercar ? 0.48 : 0.75) + surfaceInfo.rollingResistance * 14 + effectiveLoad * 1.3;
       v.speed = (v.speed + slopeAccel * dt) * Math.exp(-coastDrag * dt);
       if (Math.abs(v.speed) < 0.04 && Math.abs(slopeAccel) < 0.2) v.speed = 0;
     } else {
       const targetSpeed =
-        clampedFwd * (clampedFwd < 0 ? maxAllowed * 0.55 : maxAllowed) + slopeAccel * 0.35;
-      const accelRate = Math.max(
-        1.55,
-        (4.1 - effectiveLoad * 2.45) * Math.min(1.25, traction),
-      );
+        clampedFwd * (clampedFwd < 0 ? maxAllowed * (isSupercar ? 0.42 : 0.55) : maxAllowed) + slopeAccel * 0.35;
+      const accelRate = isSupercar
+        ? Math.max(2.6, 3.8 * Math.min(1.4, traction))
+        : Math.max(1.55, (4.1 - effectiveLoad * 2.45) * Math.min(1.25, traction));
       v.speed = THREE.MathUtils.damp(v.speed, targetSpeed, accelRate, dt);
     }
 
     // Speed-sensitive Ackermann steering + diff-lock understeer
     const diffSteerPenalty = v.diffLock ? 0.76 : 1.0;
     const ballastGripBonus = frontImp?.kind === 'weight' ? 1.12 : 1.0;
-    const speedSteerTrim = THREE.MathUtils.clamp(1.06 - Math.abs(v.speed) * 0.018, 0.68, 1.0);
+    const speedSteerTrim = isSupercar
+      ? THREE.MathUtils.clamp(1.12 - Math.abs(v.speed) * 0.015, 0.38, 1.05)
+      : THREE.MathUtils.clamp(1.06 - Math.abs(v.speed) * 0.018, 0.68, 1.0);
     const steerScale =
       Math.min(1.05, surfaceInfo.grip * ballastGripBonus) * diffSteerPenalty * speedSteerTrim;
-    v.steerAngle = THREE.MathUtils.damp(v.steerAngle, clampedSteer * 0.54 * steerScale, 8.5, dt);
+    v.steerAngle = THREE.MathUtils.damp(
+      v.steerAngle,
+      clampedSteer * (isSupercar ? 0.6 : 0.54) * steerScale,
+      isSupercar ? 12.0 : 8.5,
+      dt,
+    );
 
     // Suspension Pitch & Roll Physics (Dynamic Braking/Accel + Lateral G; Terrain slope added in integrate)
     const accelG = (v.speed - prevSpeed) / Math.max(0.016, dt);
@@ -2062,11 +2665,47 @@ export class FarmSimulationEngine {
       ),
     );
 
+    // Road patch & pothole ("yama" / "chuqur") detection & physical suspension jolt
+    if (this.potholeCooldown > 0) this.potholeCooldown -= dt;
+    this.potholeBump = THREE.MathUtils.damp(this.potholeBump, 0, 10, dt);
+    this.potholeRollKick = THREE.MathUtils.damp(this.potholeRollKick, 0, 8, dt);
+
+    const defect =
+      surfaceInfo.surface === 'asphalt' || surfaceInfo.surface === 'dirt'
+        ? queryRoadDefectAt(v.x, v.z)
+        : 'none';
+    this.currentRoadDefect = defect;
+    if (defect === 'pothole' && Math.abs(v.speed) > 1.5 && this.potholeCooldown <= 0) {
+      this.potholeCooldown = 0.75;
+      const impactScale = Math.min(1, Math.abs(v.speed) / 8);
+      this.potholeBump = 0.11 * impactScale;
+      this.potholeRollKick = (Math.random() > 0.5 ? 1 : -1) * 0.055 * impactScale;
+      v.speed *= 0.88;
+      this.audio.playPotholeThump();
+      const baseH = sampleTerrainHeight(v.x, v.z);
+      const isWet = this.disaster.type === 'storm' || this.disaster.type === 'hail';
+      for (let s = 0; s < 4; s++) {
+        this.emitParticle(
+          v.x + (Math.random() - 0.5) * 1.4,
+          baseH + 0.25,
+          v.z + (Math.random() - 0.5) * 1.4,
+          (Math.random() - 0.5) * 2.2,
+          1.4 + Math.random() * 1.2,
+          (Math.random() - 0.5) * 2.2,
+          0.55,
+          isWet ? 3 : 0,
+        );
+      }
+    }
+
+    const droughtFuelMult =
+      this.disaster.type === 'drought' ? THREE.MathUtils.lerp(1, 1.22, this.disaster.intensity) : 1.0;
     const fuelBurn =
       (0.015 +
         this.activeThrottleVal * 0.09 +
         (v.isWorking ? 0.075 + cropCuttingLoad * 0.04 : 0) +
         (v.fourWheelDrive ? 0.012 : 0)) *
+      droughtFuelMult *
       dt;
     v.fuel = Math.max(0, v.fuel - fuelBurn);
     if (v.fuel <= 0.1 && this.fuelWarningCooldown <= 0 && throttleRatio > 0.1) {
@@ -2092,6 +2731,7 @@ export class FarmSimulationEngine {
     workWidth: number;
     toolOffset: number;
   } | null {
+    if (v.kind === 'supercar') return null;
     if (v.kind === 'harvester') {
       return {
         mode: 'harvest',
@@ -2372,34 +3012,68 @@ export class FarmSimulationEngine {
     }
   }
 
+  /**
+   * Solid bridge deck height resolver: prevents vehicles from dropping underwater
+   * through road bridges spanning the meandering river channel.
+   */
+  private sampleDriveHeight(x: number, z: number): number {
+    if (
+      z > -1300 &&
+      z < 1160 &&
+      Math.abs(x - sampleRiverCenterX(z)) < RIVER_HALF_WIDTH + 14 &&
+      isInsideRoadCorridor(x, z, 2.5)
+    ) {
+      return 0.045;
+    }
+    return sampleTerrainHeight(x, z);
+  }
+
   private integrateVehiclePhysics(v: VehicleEntity, dt: number): void {
-    const wheelbase = v.kind === 'harvester' ? 3.1 : 2.6;
+    const wheelbase = v.kind === 'harvester' ? 3.1 : v.kind === 'supercar' ? 2.82 : 2.6;
     const angularVel = (v.speed / wheelbase) * Math.sin(v.steerAngle);
     v.heading += angularVel * dt;
 
     v.x += Math.sin(v.heading) * v.speed * dt;
     v.z += Math.cos(v.heading) * v.speed * dt;
+
+    // Gentle crosswind lateral push during wind / sandstorm / storm
+    if (
+      (this.disaster.type === 'wind' ||
+        this.disaster.type === 'sandstorm' ||
+        this.disaster.type === 'storm') &&
+      this.disaster.intensity > 0.1 &&
+      Math.abs(v.speed) > 0.8
+    ) {
+      const windPush =
+        (this.disaster.type === 'wind' ? 0.65 : 0.42) *
+        this.disaster.intensity *
+        Math.sin(this.clock.elapsedTime * 1.4 + v.x * 0.03);
+      v.x += windPush * dt;
+    }
+
     v.x = THREE.MathUtils.clamp(v.x, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
     v.z = THREE.MathUtils.clamp(v.z, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
 
-    v.wheelSpin += (v.speed * dt * (1 + v.slipRatio * 1.6)) / 0.65;
+    v.wheelSpin += (v.speed * dt * (1 + v.slipRatio * 1.6)) / (v.kind === 'supercar' ? 0.36 : 0.65);
     if (v.isWorking) {
       v.ptoSpin += dt * 18;
     }
 
-    // 4-Wheel Ground Height & Terrain Slope Sampling
+    // 4-Wheel Ground Height & Terrain Slope Sampling (with solid river bridge deck support!)
     const fwdX = Math.sin(v.heading);
     const fwdZ = Math.cos(v.heading);
     const rightX = Math.cos(v.heading);
     const rightZ = -Math.sin(v.heading);
 
-    const hFL = sampleTerrainHeight(v.x + fwdX * 1.45 - rightX * 0.95, v.z + fwdZ * 1.45 - rightZ * 0.95);
-    const hFR = sampleTerrainHeight(v.x + fwdX * 1.45 + rightX * 0.95, v.z + fwdZ * 1.45 + rightZ * 0.95);
-    const hRL = sampleTerrainHeight(v.x - fwdX * 1.45 - rightX * 0.95, v.z - fwdZ * 1.45 - rightZ * 0.95);
-    const hRR = sampleTerrainHeight(v.x - fwdX * 1.45 + rightX * 0.95, v.z - fwdZ * 1.45 + rightZ * 0.95);
+    const halfL = v.kind === 'supercar' ? 1.41 : 1.45;
+    const halfW = v.kind === 'supercar' ? 0.94 : 0.95;
+    const hFL = this.sampleDriveHeight(v.x + fwdX * halfL - rightX * halfW, v.z + fwdZ * halfL - rightZ * halfW);
+    const hFR = this.sampleDriveHeight(v.x + fwdX * halfL + rightX * halfW, v.z + fwdZ * halfL + rightZ * halfW);
+    const hRL = this.sampleDriveHeight(v.x - fwdX * halfL - rightX * halfW, v.z - fwdZ * halfL - rightZ * halfW);
+    const hRR = this.sampleDriveHeight(v.x - fwdX * halfL + rightX * halfW, v.z - fwdZ * halfL + rightZ * halfW);
     const groundY = (hFL + hFR + hRL + hRR) * 0.25;
-    const terrainPitch = Math.atan2((hRL + hRR) * 0.5 - (hFL + hFR) * 0.5, 2.9);
-    const terrainRoll = Math.atan2((hFL + hRL) * 0.5 - (hFR + hRR) * 0.5, 1.9);
+    const terrainPitch = Math.atan2((hRL + hRR) * 0.5 - (hFL + hFR) * 0.5, halfL * 2);
+    const terrainRoll = Math.atan2((hFL + hRL) * 0.5 - (hFR + hRR) * 0.5, halfW * 2);
 
     const surf = querySurfaceAt(v.x, v.z);
     const axleWave =
@@ -2440,9 +3114,11 @@ export class FarmSimulationEngine {
         Math.sin(this.clock.elapsedTime * (26 + v.rpm * 0.014)) *
         (0.0022 + (v.isWorking && v.kind === 'harvester' ? 0.0032 : 0));
 
-      rig.chassisPivot.position.y = furrowBumpY + engineVib;
-      rig.chassisPivot.rotation.x = v.pitch + terrainPitch + furrowBumpY * 0.35;
-      rig.chassisPivot.rotation.z = v.roll + terrainRoll;
+      const bumpActive = v.uid === this.activeVehicleUid ? this.potholeBump : 0;
+      const rollKick = v.uid === this.activeVehicleUid ? this.potholeRollKick : 0;
+      rig.chassisPivot.position.y = furrowBumpY + engineVib + bumpActive;
+      rig.chassisPivot.rotation.x = v.pitch + terrainPitch + furrowBumpY * 0.35 + bumpActive * 0.45;
+      rig.chassisPivot.rotation.z = v.roll + terrainRoll + rollKick;
 
       if (rig.frontAxlePivot) {
         rig.frontAxlePivot.rotation.z = v.frontAxleTilt;
@@ -2642,7 +3318,9 @@ export class FarmSimulationEngine {
           : v.workWidth >= 9
             ? 2.9
             : 2.2
-        : 1.75 * this.getTractorScale(v);
+        : v.kind === 'supercar'
+          ? 1.65
+          : 1.75 * this.getTractorScale(v);
 
     // 1. Static Building Colliders (Circle vs AABB)
     for (const box of STATIC_COLLIDERS) {
@@ -2660,7 +3338,40 @@ export class FarmSimulationEngine {
       }
     }
 
-    // 2. Vehicle-to-Vehicle Collisions
+    // 2. Water Shoreline Buoyancy / Pushback (river, lakes, pond & sea outside solid bridges)
+    const onBridge =
+      v.z > -1300 &&
+      v.z < 1160 &&
+      Math.abs(v.x - sampleRiverCenterX(v.z)) < RIVER_HALF_WIDTH + 14 &&
+      isInsideRoadCorridor(v.x, v.z, 2.5);
+    if (!onBridge) {
+      const depth = sampleTerrainHeight(v.x, v.z);
+      if (depth < -0.42) {
+        // Compute local terrain uphill gradient to push cleanly back onto dry shore
+        const eps = 2.0;
+        const gx = sampleTerrainHeight(v.x + eps, v.z) - sampleTerrainHeight(v.x - eps, v.z);
+        const gz = sampleTerrainHeight(v.x, v.z + eps) - sampleTerrainHeight(v.x, v.z - eps);
+        const gLen = Math.hypot(gx, gz) || 1;
+        const push = Math.min(2.2, (-0.42 - depth) * 1.15);
+        v.x += (gx / gLen) * push;
+        v.z += (gz / gLen) * push;
+        v.speed *= 0.72;
+        if (Math.abs(v.speed) > 1.2) {
+          this.emitParticle(
+            v.x + (Math.random() - 0.5) * 1.4,
+            0.08,
+            v.z + (Math.random() - 0.5) * 1.4,
+            (Math.random() - 0.5) * 2.2,
+            2.2 + Math.random() * 1.8,
+            (Math.random() - 0.5) * 2.2,
+            0.55,
+            2,
+          );
+        }
+      }
+    }
+
+    // 3. Vehicle-to-Vehicle Collisions (Player Fleet)
     for (const other of this.vehicles) {
       if (other.uid === v.uid) continue;
       const rSelf =
@@ -2670,7 +3381,9 @@ export class FarmSimulationEngine {
             : v.workWidth >= 9
               ? 2.8
               : 2.1
-          : 1.7 * this.getTractorScale(v);
+          : v.kind === 'supercar'
+            ? 1.55
+            : 1.7 * this.getTractorScale(v);
       const rOther =
         other.kind === 'harvester'
           ? other.workWidth >= 13
@@ -2678,7 +3391,9 @@ export class FarmSimulationEngine {
             : other.workWidth >= 9
               ? 2.8
               : 2.1
-          : 1.7 * this.getTractorScale(other);
+          : other.kind === 'supercar'
+            ? 1.55
+            : 1.7 * this.getTractorScale(other);
       const minDist = rSelf + rOther;
       const dx = v.x - other.x;
       const dz = v.z - other.z;
@@ -2690,6 +3405,23 @@ export class FarmSimulationEngine {
         other.x -= (dx / dist) * push;
         other.z -= (dz / dist) * push;
         v.speed *= 0.5;
+      }
+    }
+
+    // 4. Collisions with Moving AI City Traffic Vehicles
+    const agents = this.worldHandles?.city?.trafficAgents;
+    if (agents) {
+      for (const car of agents) {
+        const minDist = r + 1.55;
+        const dx = v.x - car.x;
+        const dz = v.z - car.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.001 && dist < minDist) {
+          const push = minDist - dist;
+          v.x += (dx / dist) * push;
+          v.z += (dz / dist) * push;
+          v.speed *= 0.38;
+        }
       }
     }
   }
@@ -2745,6 +3477,204 @@ export class FarmSimulationEngine {
     this.pVel[idx * 3 + 2] = vz;
     this.pLife[idx] = life;
     this.pKind[idx] = kind;
+  }
+
+  private stepCityLife(dt: number, wType: DisasterType, wInt: number): void {
+    const city = this.worldHandles?.city;
+    if (!city) return;
+
+    // 1. Dynamic dusk/night/storm illumination factor
+    let nightFactor = 0;
+    if (this.timeOfDayHours >= 19.0 || this.timeOfDayHours <= 7.0) {
+      nightFactor = 1;
+    } else if (this.timeOfDayHours > 17.5) {
+      nightFactor = (this.timeOfDayHours - 17.5) / 1.5;
+    } else if (this.timeOfDayHours < 8.2) {
+      nightFactor = (8.2 - this.timeOfDayHours) / 1.2;
+    }
+    if (wType === 'storm' || wType === 'hail' || wType === 'sandstorm') {
+      nightFactor = Math.max(nightFactor, 0.78 * wInt);
+    }
+
+    city.glowMats.windowMat.emissiveIntensity = 0.08 + nightFactor * 1.45;
+    city.glowMats.lampBulbMat.emissiveIntensity = 0.12 + nightFactor * 2.1;
+    city.glowMats.domeAccentMat.emissiveIntensity = 0.06 + nightFactor * 1.25;
+    city.glowMats.headlightMat.emissiveIntensity = 0.2 + nightFactor * 2.4;
+    for (let i = 0; i < city.glowMats.signMats.length; i++) {
+      city.glowMats.signMats[i].emissiveIntensity = 0.12 + nightFactor * 0.95;
+    }
+
+    // 2. Animated Park Fountain Spray
+    if (city.fountainSpray) {
+      const pulse = 0.88 + Math.sin(this.clock.elapsedTime * 6.5) * 0.18;
+      city.fountainSpray.scale.set(0.95 + (1 - pulse) * 0.15, pulse, 0.95 + (1 - pulse) * 0.15);
+      city.fountainSpray.rotation.y += dt * 1.4;
+    }
+
+    // 3. Moving AI City Traffic Agents (right-hand lane keeping & safe yielding)
+    const agents = city.trafficAgents;
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      const wpA = a.waypoints[a.segIdx];
+      const wpB = a.waypoints[(a.segIdx + 1) % a.waypoints.length];
+      const dx = wpB[0] - wpA[0];
+      const dz = wpB[1] - wpA[1];
+      const segLen = Math.max(0.01, Math.hypot(dx, dz));
+      const fwdX = dx / segLen;
+      const fwdZ = dz / segLen;
+
+      // Safe forward distance check against player vehicles and other AI traffic
+      let blocked = false;
+      for (let v = 0; v < this.vehicles.length; v++) {
+        const veh = this.vehicles[v];
+        const vx = veh.x - a.x;
+        const vz = veh.z - a.z;
+        const along = vx * fwdX + vz * fwdZ;
+        const side = Math.abs(vx * -fwdZ + vz * fwdX);
+        if (along > 0.5 && along < 9.5 && side < 3.4) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        for (let j = 0; j < agents.length; j++) {
+          if (i === j) continue;
+          const other = agents[j];
+          const ox = other.x - a.x;
+          const oz = other.z - a.z;
+          const along = ox * fwdX + oz * fwdZ;
+          const side = Math.abs(ox * -fwdZ + oz * fwdX);
+          if (along > 0.5 && along < 8.0 && side < 2.2) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      const targetSpeed = blocked ? 0 : a.maxSpeed * (wType === 'storm' || wType === 'sandstorm' ? 0.65 : 1);
+      a.speed = THREE.MathUtils.damp(a.speed, targetSpeed, blocked ? 5.5 : 2.6, dt);
+
+      const moveDist = a.speed * dt;
+      a.t += moveDist / segLen;
+      while (a.t >= 1) {
+        a.t -= 1;
+        a.segIdx = (a.segIdx + 1) % a.waypoints.length;
+      }
+
+      const nA = a.waypoints[a.segIdx];
+      const nB = a.waypoints[(a.segIdx + 1) % a.waypoints.length];
+      const ndx = nB[0] - nA[0];
+      const ndz = nB[1] - nA[1];
+      const nLen = Math.max(0.01, Math.hypot(ndx, ndz));
+      const rightX = -ndz / nLen;
+      const rightZ = ndx / nLen;
+
+      a.x = THREE.MathUtils.lerp(nA[0], nB[0], a.t) + rightX * a.laneOffset;
+      a.z = THREE.MathUtils.lerp(nA[1], nB[1], a.t) + rightZ * a.laneOffset;
+      const targetHeading = Math.atan2(ndx, ndz);
+      let dAng = targetHeading - a.heading;
+      while (dAng > Math.PI) dAng -= Math.PI * 2;
+      while (dAng < -Math.PI) dAng += Math.PI * 2;
+      a.heading += dAng * Math.min(1, dt * 6.5);
+
+      a.mesh.position.set(a.x, 0.06, a.z);
+      a.mesh.rotation.y = a.heading;
+
+      const spin = moveDist / 0.36;
+      for (let w = 0; w < a.wheels.length; w++) {
+        a.wheels[w].rotation.x += spin;
+      }
+    }
+  }
+
+  private stepWeatherParticles(dt: number, type: DisasterType, intensity: number): void {
+    const show = (type === 'storm' || type === 'hail' || type === 'sandstorm' || type === 'wind') && intensity > 0.05;
+    this.weatherMesh.visible = show;
+    if (!show) return;
+
+    const mat = this.weatherMesh.material as THREE.MeshBasicMaterial;
+    const active = this.getActiveVehicle();
+    const cx = active ? active.x : this.camera.position.x;
+    const cz = active ? active.z : this.camera.position.z;
+
+    let fallY = 0;
+    let driftX = 0;
+    let driftZ = 0;
+    let scaleX = 0.06;
+    let scaleY = 1.4;
+    let rotZ = 0.14;
+    if (type === 'storm') {
+      mat.color.setHex(0xcbe5ff);
+      mat.opacity = 0.56 * intensity;
+      fallY = -36;
+      driftX = 7.5;
+      driftZ = 3.2;
+      scaleX = 0.06;
+      scaleY = 2.0;
+      rotZ = 0.2;
+    } else if (type === 'hail') {
+      mat.color.setHex(0xf1f5f9);
+      mat.opacity = 0.85 * intensity;
+      fallY = -30;
+      driftX = 9.0;
+      driftZ = 3.5;
+      scaleX = 0.18;
+      scaleY = 0.22;
+      rotZ = 0.25;
+    } else if (type === 'sandstorm') {
+      mat.color.setHex(0xd6a66a);
+      mat.opacity = 0.52 * intensity;
+      fallY = -3.8;
+      driftX = 28;
+      driftZ = 8;
+      scaleX = 0.22;
+      scaleY = 0.12;
+      rotZ = 1.35;
+    } else {
+      // wind debris / leaves
+      mat.color.setHex(0x8ba36b);
+      mat.opacity = 0.62 * intensity;
+      fallY = -2.6;
+      driftX = 22;
+      driftZ = 6;
+      scaleX = 0.18;
+      scaleY = 0.08;
+      rotZ = 1.1;
+    }
+
+    const activeCount = Math.floor(
+      this.weatherCount * (type === 'wind' ? 0.35 : type === 'sandstorm' ? 0.85 : 1.0) * Math.min(1, intensity),
+    );
+    for (let i = 0; i < this.weatherCount; i++) {
+      if (i >= activeCount) {
+        _partDummy.position.set(0, -60, 0);
+        _partDummy.scale.setScalar(0);
+        _partDummy.updateMatrix();
+        this.weatherMesh.setMatrixAt(i, _partDummy.matrix);
+        continue;
+      }
+      const sp = this.weatherVel[i];
+      let ox = this.weatherPos[i * 3] + driftX * sp * dt;
+      let oy = this.weatherPos[i * 3 + 1] + fallY * sp * dt;
+      let oz = this.weatherPos[i * 3 + 2] + driftZ * sp * dt;
+
+      if (ox > 42) ox -= 84;
+      if (ox < -42) ox += 84;
+      if (oz > 42) oz -= 84;
+      if (oz < -42) oz += 84;
+      if (oy < 0) oy += 34;
+
+      this.weatherPos[i * 3] = ox;
+      this.weatherPos[i * 3 + 1] = oy;
+      this.weatherPos[i * 3 + 2] = oz;
+
+      _partDummy.position.set(cx + ox, oy, cz + oz);
+      _partDummy.rotation.set(0, type === 'wind' ? i * 0.4 + this.clock.elapsedTime * 3 : 0, rotZ);
+      _partDummy.scale.set(scaleX, scaleY, scaleX);
+      _partDummy.updateMatrix();
+      this.weatherMesh.setMatrixAt(i, _partDummy.matrix);
+    }
+    this.weatherMesh.instanceMatrix.needsUpdate = true;
   }
 
   private stepParticles(dt: number): void {
@@ -3165,7 +4095,7 @@ export class FarmSimulationEngine {
     const active = this.getActiveVehicle();
     if (!active) return;
 
-    const vehGroundY = sampleTerrainHeight(active.x, active.z);
+    const vehGroundY = this.sampleDriveHeight(active.x, active.z);
 
     if (this.cameraMode === 'chase') {
       const tCam = active.kind === 'tractor' ? 0.7 + 0.3 * this.getTractorScale(active) : 1;
@@ -3176,7 +4106,9 @@ export class FarmSimulationEngine {
             : active.workWidth >= 9
               ? 19.2
               : 14.5
-          : 11.8 * tCam;
+          : active.kind === 'supercar'
+            ? 9.4
+            : 11.8 * tCam;
       const height =
         (active.kind === 'harvester'
           ? active.workWidth >= 13
@@ -3184,7 +4116,9 @@ export class FarmSimulationEngine {
             : active.workWidth >= 9
               ? 9.6
               : 7.6
-          : 6.2 * tCam) + vehGroundY;
+          : active.kind === 'supercar'
+            ? 3.6
+            : 6.2 * tCam) + vehGroundY;
       _camGoalPos.set(
         active.x - Math.sin(active.heading) * dist,
         height,
@@ -3192,11 +4126,11 @@ export class FarmSimulationEngine {
       );
       _camGoalLook.set(
         active.x + Math.sin(active.heading) * 4.5,
-        vehGroundY + 1.5,
+        vehGroundY + (active.kind === 'supercar' ? 0.85 : 1.5),
         active.z + Math.cos(active.heading) * 4.5,
       );
 
-      const dampFactor = 1 - Math.exp(-5.5 * dt);
+      const dampFactor = 1 - Math.exp((active.kind === 'supercar' ? -8.5 : -5.5) * dt);
       this.camera.position.lerp(_camGoalPos, dampFactor);
       _v3A.copy(this.controls.target).lerp(_camGoalLook, dampFactor);
       this.controls.target.copy(_v3A);
@@ -3208,12 +4142,12 @@ export class FarmSimulationEngine {
       } else {
         _camGoalPos.set(
           active.x + Math.sin(active.heading) * 1.65,
-          vehGroundY + 2.82,
+          vehGroundY + (active.kind === 'supercar' ? 1.06 : 2.82),
           active.z + Math.cos(active.heading) * 1.65,
         );
       }
       const lookHeading = active.heading + active.steerAngle * 0.2;
-      const lookDrop = (active.kind === 'harvester' ? 1.82 : 1.55) - active.pitch * 4.5;
+      const lookDrop = (active.kind === 'harvester' ? 1.82 : active.kind === 'supercar' ? 0.45 : 1.55) - active.pitch * 4.5;
       _camGoalLook.set(
         _camGoalPos.x + Math.sin(lookHeading) * 12,
         _camGoalPos.y - lookDrop,
@@ -3239,7 +4173,7 @@ export class FarmSimulationEngine {
   private snapChaseCamera(): void {
     const active = this.getActiveVehicle();
     if (!active) return;
-    const vehGroundY = sampleTerrainHeight(active.x, active.z);
+    const vehGroundY = this.sampleDriveHeight(active.x, active.z);
     const tCam = active.kind === 'tractor' ? 0.7 + 0.3 * this.getTractorScale(active) : 1;
     const dist =
       active.kind === 'harvester'
@@ -3248,7 +4182,9 @@ export class FarmSimulationEngine {
           : active.workWidth >= 9
             ? 19.2
             : 14.5
-        : 11.8 * tCam;
+        : active.kind === 'supercar'
+          ? 9.4
+          : 11.8 * tCam;
     const height =
       (active.kind === 'harvester'
         ? active.workWidth >= 13
@@ -3256,7 +4192,9 @@ export class FarmSimulationEngine {
           : active.workWidth >= 9
             ? 9.6
             : 7.6
-        : 6.2 * tCam) + vehGroundY;
+        : active.kind === 'supercar'
+          ? 3.6
+          : 6.2 * tCam) + vehGroundY;
     this.camera.position.set(
       active.x - Math.sin(active.heading) * dist,
       height,
@@ -3264,7 +4202,7 @@ export class FarmSimulationEngine {
     );
     this.controls.target.set(
       active.x + Math.sin(active.heading) * 4.5,
-      vehGroundY + 1.5,
+      vehGroundY + (active.kind === 'supercar' ? 0.85 : 1.5),
       active.z + Math.cos(active.heading) * 4.5,
     );
     this.camera.lookAt(this.controls.target);
@@ -3534,6 +4472,11 @@ export class FarmSimulationEngine {
       marketPrices: this.marketPrices.map((m) => ({ ...m })),
       ownedCatalogCounts,
       muted: this.audio.isMuted(),
+      disaster: {
+        ...this.disaster,
+        remainingSec: Math.max(0, Math.round(this.disaster.remainingSec)),
+      },
+      roadDefect: this.currentRoadDefect,
     });
   }
 
@@ -3715,10 +4658,16 @@ export class FarmSimulationEngine {
     (this.skyMesh.material as THREE.Material).dispose();
     this.cloudMesh.geometry.dispose();
     (this.cloudMesh.material as THREE.Material).dispose();
+    this.birdMesh.geometry.dispose();
+    (this.birdMesh.material as THREE.Material).dispose();
+    this.windBreezeMesh.geometry.dispose();
+    (this.windBreezeMesh.material as THREE.Material).dispose();
     this.unloadStreamMesh.geometry.dispose();
     (this.unloadStreamMesh.material as THREE.Material).dispose();
     this.particleMesh.geometry.dispose();
     (this.particleMesh.material as THREE.Material).dispose();
+    this.weatherMesh.geometry.dispose();
+    (this.weatherMesh.material as THREE.Material).dispose();
     if (this.scene.environment instanceof THREE.Texture) {
       this.scene.environment.dispose();
       this.scene.environment = null;
